@@ -1,6 +1,7 @@
 package com.obdvis.android.data.history
 
 import com.obdvis.android.domain.health.DiagnosticFinding
+import com.obdvis.android.domain.health.CodeClear
 import com.obdvis.android.domain.health.DtcReadResult
 import com.obdvis.android.domain.health.FindingConfidence
 import com.obdvis.android.domain.health.FindingRecord
@@ -182,7 +183,7 @@ class DriveHistoryStore(
 
 private object DriveRecordCodec {
     private const val MAGIC = 0x4F424448 // "OBDH"
-    private const val VERSION = 1
+    private const val VERSION = 4
     private const val MAX_STRING_BYTES = 10 * 1024 * 1024
     private const val MAX_COLLECTION_SIZE = 10_000
 
@@ -227,11 +228,19 @@ private object DriveRecordCodec {
         }
 
         output.writeString(drive.csvContent)
+        output.writeNullableFloat(drive.summary.peakOilTempC)
+        output.writeList(drive.summary.clearHistory) { entry ->
+            writeLong(entry.timeMs)
+            writeStringList(entry.codes.stored)
+            writeStringList(entry.codes.pending)
+        }
+        output.writeNullableFloat(drive.summary.averageReadRateHz)
     }
 
     fun read(input: DataInputStream): SavedDrive {
         require(input.readInt() == MAGIC) { "Invalid drive history record" }
-        require(input.readInt() == VERSION) { "Unsupported drive history version" }
+        val version = input.readInt()
+        require(version in 1..VERSION) { "Unsupported drive history version" }
 
         val sessionStartMs = input.readLong()
         val sessionEndMs = input.readLong()
@@ -262,16 +271,22 @@ private object DriveRecordCodec {
         val peakSpeedKph = input.readNullableFloat()
         val peakCoolantTempC = input.readNullableFloat()
         val peakGForce = if (input.readBoolean()) {
-            PeakGForce(
+            val peak = PeakGForce(
                 left = input.readFloat(),
                 right = input.readFloat(),
                 forward = input.readFloat(),
                 backward = input.readFloat(),
             )
+            // Older sessions recorded the negative heading projection as forward.
+            if (version < 3) peak.copy(forward = peak.backward, backward = peak.forward) else peak
         } else {
             null
         }
         val csvContent = input.readString()
+        val peakOilTempC = if (version >= 2) input.readNullableFloat() else null
+        val clearHistory = if (version >= 2) input.readList {
+            CodeClear(readLong(), DtcReadResult(readStringList(), readStringList()))
+        } else emptyList()
 
         return SavedDrive(
             summary = PostDriveData(
@@ -285,6 +300,9 @@ private object DriveRecordCodec {
                 peakSpeedKph = peakSpeedKph,
                 peakCoolantTempC = peakCoolantTempC,
                 peakGForce = peakGForce,
+                peakOilTempC = peakOilTempC,
+                clearHistory = clearHistory,
+                averageReadRateHz = if (version >= 4) input.readNullableFloat() else null,
             ),
             csvContent = csvContent,
         )

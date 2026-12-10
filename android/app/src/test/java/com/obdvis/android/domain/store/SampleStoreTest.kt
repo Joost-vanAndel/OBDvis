@@ -134,6 +134,36 @@ class SampleStoreTest {
     }
 
     @Test
+    fun `rates count successful samples per sensor and decay without further reads`() {
+        val store = SampleStore()
+        val now = 15_000L
+        fun add(pid: String, time: Long) = store.add(SensorSample(pid, 0f, 1f, timestampMs = time))
+        add("rpm", now - 10_000)
+        add("rpm", now - 9_999)
+        add("rpm", now)
+        add("speed", now - 200)
+
+        assertEquals(mapOf("rpm" to 0.2f, "speed" to 0.1f), store.readRates(now))
+        assertTrue(store.readRates(now + 10_000).values.all { it == 0f })
+        store.clear()
+        assertTrue(store.readRates(now).isEmpty())
+    }
+
+    @Test
+    fun `drive average includes expired samples and idle time and resets for the next drive`() {
+        val store = SampleStore()
+        val duration = SampleStore.RETENTION_MS + 5_000L
+        store.add(SensorSample("rpm", 0f, 800f, timestampMs = 0L))
+        store.add(SensorSample("rpm", 0f, 900f, timestampMs = duration))
+        store.add(SensorSample("obd_voltage", 0f, 14f, timestampMs = duration))
+        assertEquals(3000f / duration, store.averageReadRateHz(duration)!!, 0.00001f)
+        assertEquals(1500f / duration, store.averageReadRateHz(duration * 2)!!, 0.00001f)
+        store.clear()
+        assertEquals(0f, store.averageReadRateHz(1_000L)!!, 0f)
+        assertNull(store.averageReadRateHz(0L))
+    }
+
+    @Test
     fun `clear empties all pid buffers`() {
         val store = SampleStore()
         store.add(sample("rpm", 800f))

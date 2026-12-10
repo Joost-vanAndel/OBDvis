@@ -1,5 +1,6 @@
 package com.obdvis.android.data.history
 
+import com.obdvis.android.domain.health.CodeClear
 import com.obdvis.android.domain.health.DiagnosticFinding
 import com.obdvis.android.domain.health.DtcReadResult
 import com.obdvis.android.domain.health.FindingConfidence
@@ -36,6 +37,58 @@ class DriveHistoryStoreTest {
         assertEquals(drive, loaded.copy(fileSizeBytes = drive.fileSizeBytes))
         assertTrue(loaded.fileSizeBytes > 0L)
         assertEquals(directory.listFiles()!!.single().length(), loaded.fileSizeBytes)
+    }
+
+    @Test
+    fun `version one drive opens without oil or clear history`() {
+        val file = directory.resolve("1000.obd-drive")
+        java.io.DataOutputStream(java.util.zip.GZIPOutputStream(file.outputStream())).use {
+            it.writeInt(0x4F424448)
+            it.writeInt(1)
+            it.writeLong(1_000L)
+            it.writeLong(7_000L)
+            it.writeInt(3)
+            repeat(4) { _ -> it.writeInt(0) } // findings, states, stored and pending codes
+            it.writeBoolean(true)
+            it.writeFloat(800f)
+            repeat(3) { _ -> it.writeBoolean(false) } // speed, coolant, G-force
+            val csv = "elapsed_s,pid,value".toByteArray()
+            it.writeInt(csv.size)
+            it.write(csv)
+        }
+        val saved = DriveHistoryStore(directory).load().single()
+        assertEquals(800f, saved.summary.peakRpm)
+        assertEquals(null, saved.summary.peakOilTempC)
+        assertEquals(null, saved.summary.averageReadRateHz)
+        assertTrue(saved.summary.clearHistory.isEmpty())
+        assertEquals("elapsed_s,pid,value", saved.csvContent)
+    }
+
+    @Test
+    fun `legacy longitudinal peaks are corrected once when recovered and saved again`() {
+        for (version in 1..2) {
+            val checkpoint = directory.resolve("active-drive.checkpoint")
+            java.io.DataOutputStream(java.util.zip.GZIPOutputStream(checkpoint.outputStream())).use { out ->
+                out.writeInt(0x4F424448)
+                out.writeInt(version)
+                out.writeLong(version.toLong())
+                out.writeLong(7_000L)
+                out.writeInt(3)
+                repeat(4) { out.writeInt(0) } // findings, states, stored and pending codes
+                repeat(3) { out.writeBoolean(false) } // rpm, speed, coolant
+                out.writeBoolean(true)
+                listOf(0.1f, 0.2f, 0.8f, 0.3f).forEach(out::writeFloat)
+                out.writeInt(0) // empty CSV
+                if (version == 2) {
+                    out.writeBoolean(false) // oil
+                    out.writeInt(0) // clear history
+                }
+            }
+            val store = DriveHistoryStore(directory)
+            val expected = PeakGForce(left = 0.1f, right = 0.2f, forward = 0.3f, backward = 0.8f)
+            assertEquals(expected, store.recoverCheckpoint()?.summary?.peakGForce)
+            assertEquals(expected, store.load().single { it.id == version.toLong() }.summary.peakGForce)
+        }
     }
 
     @Test
@@ -145,6 +198,9 @@ class DriveHistoryStoreTest {
                 peakRpm = 4_250f,
                 peakSpeedKph = 118f,
                 peakCoolantTempC = 96f,
+                peakOilTempC = 104f,
+                averageReadRateHz = 13.75f,
+                clearHistory = listOf(CodeClear(startMs + 500L, DtcReadResult(listOf("P0171"), listOf("P0301")))),
                 peakGForce = PeakGForce(0.3f, 0.4f, 0.5f, 0.2f),
             ),
             csvContent = "elapsed_s,pid,value\n0.100,rpm,850.0000\n",

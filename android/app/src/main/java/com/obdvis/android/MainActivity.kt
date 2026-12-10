@@ -7,8 +7,7 @@ import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.os.Bundle
-import kotlin.math.cos
-import kotlin.math.sin
+import com.obdvis.android.domain.vehicleGForce
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
@@ -54,6 +53,8 @@ class MainActivity : ComponentActivity() {
     // Both sensor callbacks run on the same handler thread so no lock needed.
     private val rotationMatrix = FloatArray(9) { if (it % 4 == 0) 1f else 0f } // identity
 
+    private val orientation = FloatArray(3)
+
     private val rotationVectorListener = object : SensorEventListener {
         override fun onSensorChanged(event: SensorEvent) {
             SensorManager.getRotationMatrixFromVector(rotationMatrix, event.values)
@@ -74,18 +75,9 @@ class MainActivity : ComponentActivity() {
             // Extract car heading (azimuth) from rotation matrix so we can rotate
             // world-frame (East/North) into car-frame (lateral/longitudinal).
             // Azimuth = 0 → facing North, π/2 → facing East.
-            val orientation = FloatArray(3)
             SensorManager.getOrientation(R, orientation)
-            val heading = orientation[0]
-            val cosH = cos(heading)
-            val sinH = sin(heading)
-
-            // Forward (longitudinal) = projection onto car's heading direction.
-            // Right (lateral)        = projection onto car's right direction.
-            viewModel.updateGForce(
-                lateralG      = -(worldEast * cosH - worldNorth * sinH) / 9.81f,
-                longitudinalG = -(worldEast * sinH + worldNorth * cosH) / 9.81f,
-            )
+            val (lateral, longitudinal) = vehicleGForce(worldEast, worldNorth, orientation[0])
+            viewModel.updateGForce(lateral, longitudinal)
         }
         override fun onAccuracyChanged(sensor: Sensor, accuracy: Int) {}
     }

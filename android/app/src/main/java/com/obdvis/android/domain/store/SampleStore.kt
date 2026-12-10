@@ -14,11 +14,13 @@ class SampleStore {
     private val retentionMs = RETENTION_MS
     private val samples = HashMap<String, ArrayDeque<SensorSample>>()
     private val lock = Any()
+    private var sessionReadCount = 0L
 
     fun add(sample: SensorSample) {
         synchronized(lock) {
             val deque = samples.getOrPut(sample.pidId) { ArrayDeque() }
             deque.addLast(sample)
+            sessionReadCount++
             val cutoff = sample.timestampMs - retentionMs
             while (deque.isNotEmpty() && deque.first().timestampMs < cutoff) {
                 deque.removeFirst()
@@ -62,7 +64,28 @@ class SampleStore {
         return WindowStats(avg = avg, min = min, max = max, stdDev = stdDev, count = values.size)
     }
 
-    fun clear() = synchronized(lock) { samples.clear() }
+    /** Successful sensor readings per second over the trailing ten seconds. */
+    fun readRates(nowMs: Long = System.currentTimeMillis()): Map<String, Float> = synchronized(lock) {
+        val cutoff = nowMs - WINDOW_10S
+        samples.mapValues { (_, readings) ->
+            var count = 0
+            for (index in readings.indices.reversed()) {
+                val time = readings[index].timestampMs
+                if (time <= cutoff) break
+                if (time <= nowMs) count++
+            }
+            count / (WINDOW_10S / 1000f)
+        }
+    }
+
+    fun averageReadRateHz(sessionDurationMs: Long): Float? = synchronized(lock) {
+        if (sessionDurationMs > 0) sessionReadCount * 1000f / sessionDurationMs else null
+    }
+
+    fun clear() = synchronized(lock) {
+        samples.clear()
+        sessionReadCount = 0L
+    }
 
     data class WindowStats(
         val avg: Float,

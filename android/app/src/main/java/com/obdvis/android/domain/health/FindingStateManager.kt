@@ -78,7 +78,7 @@ class FindingStateManager {
                         pendingSinceMs = if (needsPersistence) now else null,
                     )
                     if (!needsPersistence) emitEvent(FindingEvent.Appeared(finding, now))
-                    clearedRecords.remove(finding.id)
+                    if (!needsPersistence) clearedRecords.remove(finding.id)
                 }
                 existing.status == InternalStatus.PENDING -> {
                     val graduated = (now - (existing.pendingSinceMs ?: now)) >= PERSISTENCE_THRESHOLD_MS
@@ -90,7 +90,10 @@ class FindingStateManager {
                         status = if (graduated) InternalStatus.ACTIVE else InternalStatus.PENDING,
                         pendingSinceMs = if (graduated) null else existing.pendingSinceMs,
                     )
-                    if (graduated) emitEvent(FindingEvent.Appeared(finding, now))
+                    if (graduated) {
+                        clearedRecords.remove(finding.id)
+                        emitEvent(FindingEvent.Appeared(finding, now))
+                    }
                 }
                 existing.status == InternalStatus.FADING -> {
                     // Re-activate — resume accumulating from where we left off
@@ -149,8 +152,11 @@ class FindingStateManager {
      * Used when capturing [PostDriveData] at session end.
      */
     fun snapshotAllRecords(): List<FindingRecord> {
-        val active = buildPublicMap()
-        val cleared = clearedRecords.mapValues { (id, r) ->
+        return clearedFindings() + buildPublicMap().values
+    }
+
+    fun clearedFindings(): List<FindingRecord> =
+        clearedRecords.map { (id, r) ->
             FindingRecord(
                 finding = r.finding,
                 firstSeenMs = r.firstSeenMs,
@@ -161,9 +167,6 @@ class FindingStateManager {
                 eligibleCount = eligibleCounts[id] ?: 0,
             )
         }
-        // Active/fading records take precedence over cleared ones with the same id
-        return (cleared + active).values.toList()
-    }
 
     fun reset() {
         records.clear()
