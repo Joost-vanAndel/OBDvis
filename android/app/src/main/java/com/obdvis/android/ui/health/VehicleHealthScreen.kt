@@ -1,5 +1,6 @@
 package com.obdvis.android.ui.health
 
+import com.obdvis.android.ui.components.AppHeader
 import com.obdvis.android.ui.components.NavigationRow
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
@@ -22,6 +23,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -48,9 +50,10 @@ fun VehicleHealthScreen(
     findingEventLog: List<FindingEvent>,
     autoUpdateEnabled: Boolean = false,
     onToggleAutoUpdate: () -> Unit = {},
-    onOpenFuelTrimDive: () -> Unit = {},
+    onOpenFocusModes: () -> Unit = {},
     onOpenDtcs: () -> Unit = {},
     modifier: Modifier = Modifier,
+    pastFindings: List<FindingRecord> = emptyList(),
 ) {
     val summary = healthState.summaryOrNull()
     val activeIssues = activeFindings.values.count {
@@ -66,6 +69,8 @@ fun VehicleHealthScreen(
     ) {
         AutoUpdateBar(enabled = autoUpdateEnabled, onToggle = onToggleAutoUpdate)
 
+        OutlinedButton(onClick = onOpenFocusModes) { Text("Focus modes") }
+
         when {
             healthState is HealthState.Idle && activeFindings.isEmpty() ->
                 IdleContent()
@@ -73,7 +78,7 @@ fun VehicleHealthScreen(
             else -> {
                 HealthStatusHeader(summary = summary, activeIssueCount = activeIssues)
                 ContinuousFindingsList(activeFindings, onOpenDtcs)
-                FuelTrimDeepDiveCard(onOpen = onOpenFuelTrimDive)
+                PastFindingsSection(pastFindings)
                 DataLimitationsCard(summary?.dataLimitations ?: emptyList())
                 MonitorReadinessCard(summary?.vehicleState?.monitorStatuses)
                 DriveCycleGuideCard(summary?.vehicleState?.incompleteMonitorNames ?: emptyList())
@@ -192,6 +197,7 @@ private fun ContinuousFindingsList(
             .sortedWith(compareByDescending<FindingRecord> { it.peakSeverity.ordinal }.thenBy { it.firstSeenMs })
     }
     Column(verticalArrangement = Arrangement.spacedBy(AppSpace.sm)) {
+        if (issues.isNotEmpty()) Text("Current findings", style = MaterialTheme.typography.titleSmall, color = OnSurface)
         issues.forEach { record ->
             key(record.finding.id) {
                 if (record.status == FindingStatus.FADING) ResolvedFindingCard(record)
@@ -205,9 +211,9 @@ private fun ContinuousFindingsList(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun FindingCard(record: FindingRecord, onOpenDtcs: () -> Unit) {
+private fun FindingCard(record: FindingRecord, onOpenDtcs: (() -> Unit)? = null) {
     val accentColor = record.finding.severity.color()
-    val navigationModifier = if (record.finding.id == DiagnosticFindingIds.DTC_PRESENT) {
+    val navigationModifier = if (record.finding.id == DiagnosticFindingIds.DTC_PRESENT && onOpenDtcs != null) {
         Modifier.clickable(onClickLabel = "Open DTCs", onClick = onOpenDtcs)
     } else {
         Modifier
@@ -237,7 +243,10 @@ private fun FindingCard(record: FindingRecord, onOpenDtcs: () -> Unit) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(AppSpace.sm), verticalArrangement = Arrangement.spacedBy(AppSpace.xxs)) {
                 Text(record.finding.severity.name.lowercase().replaceFirstChar { it.uppercase() } + " severity",
                     style = MaterialTheme.typography.labelSmall, color = accentColor)
-                FindingLifecycleBadge(record)
+                if (onOpenDtcs == null) {
+                    val time = java.text.DateFormat.getTimeInstance().format(java.util.Date(record.lastSeenMs))
+                    Text("Last seen $time", style = MaterialTheme.typography.labelSmall, color = SubText)
+                } else FindingLifecycleBadge(record)
                 ConfidenceBadge(record.finding.confidence)
             }
             if (record.finding.description.isNotBlank()) {
@@ -541,8 +550,28 @@ private fun MonitorTag(name: String) {
 // ── Fuel Trim Deep Dive entry card ────────────────────────────────────────────
 
 @Composable
-private fun FuelTrimDeepDiveCard(onOpen: () -> Unit) {
-    NavigationRow("Fuel trim deep dive", "STFT & LTFT trend chart with zone analysis", onOpen)
+internal fun FocusModesScreen(onBack: () -> Unit, onFuelTrim: () -> Unit, modifier: Modifier = Modifier) {
+    androidx.activity.compose.BackHandler(onBack = onBack)
+    Column(modifier) {
+        AppHeader("Focus modes", onBack = onBack)
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(AppSpace.md)) {
+            NavigationRow("Fuel trim deep dive", "Compare short- and long-term corrections for both banks over 60 seconds.", onFuelTrim)
+        }
+    }
+}
+
+@Composable
+private fun PastFindingsSection(records: List<FindingRecord>) {
+    val past = records.filter { it.finding.severity != FindingSeverity.INFO }
+    if (past.isEmpty()) return
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    TextButton(onClick = { expanded = !expanded }) {
+        Text("Past findings (${past.size})")
+        Icon(if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown, null)
+    }
+    if (expanded) {
+        past.forEach { record -> key(record.finding.id) { FindingCard(record) } }
+    }
 }
 
 // ── Finding event log ──────────────────────────────────────────────────────────

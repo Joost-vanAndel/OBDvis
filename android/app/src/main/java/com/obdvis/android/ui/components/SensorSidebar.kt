@@ -1,23 +1,29 @@
 package com.obdvis.android.ui.components
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.obdvis.android.domain.model.PidCategory
 import com.obdvis.android.domain.model.PidDefinition
 import com.obdvis.android.ui.theme.*
 
@@ -26,151 +32,133 @@ fun SensorSidebar(
     pids: List<PidDefinition>,
     enabledPids: Set<PidDefinition>,
     latestValues: Map<String, Float>,
+    rates: Map<String, Float>,
     onToggle: (PidDefinition) -> Unit,
-    onEnableAll: () -> Unit,
-    onDisableAll: () -> Unit,
+    onSetEnabled: (List<PidDefinition>, Boolean) -> Unit,
     normalizeChart: Boolean,
     onToggleNormalize: () -> Unit,
-    onExportCsv: () -> Unit,
-    canExportCsv: Boolean,
     modifier: Modifier = Modifier,
+    chart: @Composable (Modifier) -> Unit,
 ) {
-    Column(
-        modifier = modifier
-            .background(Surface),
-    ) {
-        // Header
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Text(
-                    "Sensors",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = SubText,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-
-                FilterChip(
-                    selected = normalizeChart,
-                    onClick = onToggleNormalize,
-                    label = { Text("%", style = MaterialTheme.typography.labelLarge) },
-                    modifier = Modifier.heightIn(min = AppSpace.touch).semantics { contentDescription = "Normalize chart to percent" },
-                )
-
-                IconButton(
-                    onClick = onExportCsv,
-                    enabled = canExportCsv,
-                    modifier = Modifier.size(AppSpace.touch),
-                ) {
-                    Icon(
-                        Icons.Default.Download,
-                        contentDescription = "Save CSV",
-                        tint = if (canExportCsv) SubText else SubText.copy(alpha = 0.3f),
-                    )
-                }
+    var selecting by rememberSaveable { mutableStateOf(false) }
+    BackHandler(enabled = selecting) { selecting = false }
+    BoxWithConstraints(modifier) {
+        val chartHeight by animateDpAsState(
+            if (selecting) 0.dp else maxHeight - (maxHeight * 0.4f).coerceIn(96.dp, 216.dp).coerceAtMost(maxHeight),
+            label = "Sensor panel height",
+        )
+        Column(Modifier.fillMaxSize()) {
+            Box(Modifier.fillMaxWidth().height(chartHeight).clipToBounds()) {
+                chart(Modifier.fillMaxSize())
             }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.End,
-            ) {
-                Text(
-                    "${enabledPids.size}/${pids.size} sensors",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = SubText,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(
-                    onClick = onEnableAll,
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                ) {
-                    Text("All", style = MaterialTheme.typography.labelMedium)
+            Column(Modifier.fillMaxSize().background(Surface).padding(horizontal = AppSpace.sm)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(AppSpace.xs)) {
+                    TextButton(onClick = { selecting = !selecting }) {
+                        Text(if (selecting) "Done" else "Sensors (${enabledPids.size})")
+                        Icon(if (selecting) Icons.Default.ExpandMore else Icons.Default.ExpandLess, null)
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text("Total reads", style = MaterialTheme.typography.labelSmall, color = SubText)
+                        Text("%.1f Hz".format(rates.values.sum()), style = MaterialTheme.typography.labelLarge)
+                    }
+                    if (!selecting) FilterChip(selected = normalizeChart, onClick = onToggleNormalize,
+                        label = { Text("%") }, modifier = Modifier.semantics { contentDescription = "Normalize chart to percent" })
                 }
-                TextButton(
-                    onClick = onDisableAll,
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                ) {
-                    Text("None", style = MaterialTheme.typography.labelMedium)
+                if (selecting) {
+                    SensorPicker(pids, enabledPids, latestValues, rates, onToggle, onSetEnabled)
+                } else {
+                    val plotted = remember(pids, enabledPids, latestValues.keys) {
+                        pids.filter { it in enabledPids && it.id in latestValues }
+                    }
+                    LazyColumn {
+                        items(plotted, key = { it.id }) { pid ->
+                            SensorReading(pid, latestValues[pid.id], rates[pid.id])
+                        }
+                    }
                 }
-            }
-        }
-
-        HorizontalDivider(color = Border, thickness = 0.5.dp)
-
-        LazyColumn(modifier = Modifier.fillMaxWidth()) {
-            items(pids, key = { it.id }) { pid ->
-                SensorRow(
-                    pid = pid,
-                    enabled = pid in enabledPids,
-                    latestValue = latestValues[pid.id],
-                    onClick = { onToggle(pid) },
-                )
             }
         }
     }
 }
 
 @Composable
-private fun SensorRow(
-    pid: PidDefinition,
-    enabled: Boolean,
-    latestValue: Float?,
-    onClick: () -> Unit,
+private fun SensorPicker(
+    pids: List<PidDefinition>,
+    enabledPids: Set<PidDefinition>,
+    latestValues: Map<String, Float>,
+    rates: Map<String, Float>,
+    onToggle: (PidDefinition) -> Unit,
+    onSetEnabled: (List<PidDefinition>, Boolean) -> Unit,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .toggleable(value = enabled, role = Role.Checkbox, onValueChange = { onClick() })
-            .heightIn(min = AppSpace.touch)
-            .padding(horizontal = 12.dp, vertical = 7.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        // Color dot
-        Box(
-            modifier = Modifier
-                .size(10.dp)
-                .clip(RoundedCornerShape(2.dp))
-                .background(
-                    if (enabled) pid.color
-                    else pid.color.copy(alpha = 0.2f)
-                ),
-        )
-
-        // Name
-        Text(
-            pid.name,
-            style = MaterialTheme.typography.bodySmall,
-            color = if (enabled) OnSurface else DimText,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-
-        // Current value
-        if (enabled) {
-            Text(
-                latestValue?.let { "%.1f".format(it) } ?: "—",
-                style = AppType.numeric.copy(fontSize = MaterialTheme.typography.bodySmall.fontSize),
-                color = OnSurface,
-            )
-            Text(
-                pid.unit,
-                style = MaterialTheme.typography.labelSmall,
-                color = DimText,
-            )
+    var query by rememberSaveable { mutableStateOf("") }
+    var selectedOnly by rememberSaveable { mutableStateOf(false) }
+    var category by rememberSaveable { mutableStateOf<PidCategory?>(null) }
+    val categories = remember(pids) { PidCategory.entries.filter { group -> pids.any { it.category == group } } }
+    val matches = remember(pids, enabledPids, query, selectedOnly, category) {
+        val term = query.trim()
+        pids.filter {
+            (!selectedOnly || it in enabledPids) && (category == null || it.category == category) &&
+                (it.name.contains(term, true) || it.id.contains(term, true) || it.hex?.equals(term.removePrefix("0x"), true) == true)
         }
+    }
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(AppSpace.xxs), contentPadding = PaddingValues(bottom = AppSpace.sm)) {
+        item("search") {
+            OutlinedTextField(query, { query = it }, singleLine = true,
+                label = { Text("Search name or PID") }, modifier = Modifier.fillMaxWidth())
+        }
+        item("categories") {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(AppSpace.xs)) {
+                item {
+                    FilterChip(!selectedOnly && category == null, { selectedOnly = false; category = null },
+                        { Text("All (${pids.size})") })
+                }
+                item {
+                    FilterChip(selectedOnly, { selectedOnly = true; category = null },
+                        { Text("Selected (${enabledPids.size})") })
+                }
+                items(categories) { group ->
+                    FilterChip(category == group, { category = group; selectedOnly = false }, { Text(group.label) })
+                }
+            }
+        }
+        item("actions") {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(if (matches.size == 1) "1 match" else "${matches.size} matches", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = SubText)
+                TextButton(onClick = { onSetEnabled(matches, true) }, enabled = matches.any { it !in enabledPids }) { Text("All") }
+                TextButton(onClick = { onSetEnabled(matches, false) }, enabled = matches.any { it in enabledPids }) { Text("None") }
+            }
+        }
+        for (group in categories) {
+            val members = matches.filter { it.category == group }
+            if (members.isEmpty()) continue
+            item(group.name) {
+                Text(group.label.uppercase(), Modifier.padding(top = AppSpace.sm, bottom = AppSpace.xxs),
+                    style = AppType.instrumentLabel, color = SubText)
+            }
+            items(members, key = { it.id }) { pid ->
+                val enabled = pid in enabledPids
+                Row(Modifier.fillMaxWidth().background(SurfaceVar, MaterialTheme.shapes.small)
+                    .toggleable(enabled, role = Role.Checkbox, onValueChange = { onToggle(pid) })
+                    .padding(horizontal = AppSpace.xs), verticalAlignment = Alignment.CenterVertically) {
+                    SensorReading(pid, latestValues[pid.id], rates[pid.id], Modifier.weight(1f), showPid = true)
+                    Checkbox(enabled, onCheckedChange = null, modifier = Modifier.padding(start = AppSpace.xs))
+                }
+            }
+        }
+        if (matches.isEmpty()) item { Text("No matching sensors", color = SubText) }
+    }
+}
+
+@Composable
+private fun SensorReading(pid: PidDefinition, value: Float?, rate: Float?, modifier: Modifier = Modifier, showPid: Boolean = false) {
+    Row(modifier.fillMaxWidth().heightIn(min = if (showPid) AppSpace.touch else 34.dp),
+        horizontalArrangement = Arrangement.spacedBy(AppSpace.xs), verticalAlignment = Alignment.CenterVertically) {
+        Spacer(Modifier.size(8.dp).background(pid.color, CircleShape))
+        Column(Modifier.weight(1f)) {
+            Text(pid.name, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (showPid) Text(pid.hex?.let { "PID 0x$it" } ?: "ATRV", style = MaterialTheme.typography.labelSmall, color = SubText)
+        }
+        Text(value?.let { "%.1f %s".format(it, pid.unit).trimEnd() } ?: "—", style = MaterialTheme.typography.labelMedium)
+        Text("%.1f Hz".format(rate ?: 0f), style = MaterialTheme.typography.labelMedium, color = PrimaryVar)
     }
 }

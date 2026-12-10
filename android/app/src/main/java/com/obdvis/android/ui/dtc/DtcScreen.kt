@@ -1,5 +1,6 @@
 package com.obdvis.android.ui.dtc
 
+import com.obdvis.android.domain.health.CodeClear
 import com.obdvis.android.ui.components.SectionHeading
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.border
@@ -27,6 +28,7 @@ fun DtcScreen(
     onClear: () -> Unit,
     onSearchDtc: (String) -> Unit,
     modifier: Modifier = Modifier,
+    clearHistory: List<CodeClear> = emptyList(),
 ) {
     var showClearConfirm by remember { mutableStateOf(false) }
 
@@ -125,10 +127,33 @@ fun DtcScreen(
 
             is DtcScreenState.Error -> ErrorCard(state.message)
         }
+        HorizontalDivider(color = Border)
+        ClearHistory(clearHistory, onSearchDtc, "No DTC clears recorded for this adapter.")
     }
 }
 
 // ── Sub-composables ────────────────────────────────────────────────────────────
+
+@Composable
+internal fun ClearHistory(clearHistory: List<CodeClear>, onSearchDtc: (String) -> Unit, emptyMessage: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(AppSpace.xs)) {
+        var showHistory by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+        TextButton(onClick = { showHistory = !showHistory }) {
+            Text("DTC clear history (${clearHistory.size}) · " + if (showHistory) "Hide" else "Show")
+        }
+        if (showHistory) {
+            if (clearHistory.isEmpty()) Text(emptyMessage, color = SubText)
+            clearHistory.forEach { entry ->
+                SectionHeading(java.text.DateFormat.getDateTimeInstance().format(java.util.Date(entry.timeMs)),
+                    "Codes present before the acknowledged clear")
+                if (entry.codes.stored.isNotEmpty())
+                    DtcSection("Stored", entry.codes.stored, true, onSearchDtc)
+                if (entry.codes.pending.isNotEmpty())
+                    DtcSection("Pending", entry.codes.pending, false, onSearchDtc)
+            }
+        }
+    }
+}
 
 @Composable
 private fun IdleHint() {

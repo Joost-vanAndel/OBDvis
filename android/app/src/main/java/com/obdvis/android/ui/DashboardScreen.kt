@@ -1,6 +1,5 @@
 package com.obdvis.android.ui
 
-import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -10,10 +9,9 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import android.view.WindowManager
@@ -28,6 +26,7 @@ import com.obdvis.android.ui.components.DashboardTabs
 import com.obdvis.android.ui.components.LiveLineChart
 import com.obdvis.android.ui.components.SensorSidebar
 import com.obdvis.android.ui.dtc.DtcScreen
+import com.obdvis.android.ui.health.FocusModesScreen
 import com.obdvis.android.ui.health.FuelTrimDivePanel
 import com.obdvis.android.ui.health.VehicleHealthScreen
 import com.obdvis.android.ui.overview.OverviewScreen
@@ -53,31 +52,23 @@ fun DashboardScreen(viewModel: MainViewModel) {
         it.value.status == FindingStatus.ACTIVE && it.value.finding.severity != FindingSeverity.INFO
     }
     val dtcCount = (dtcScreenState as? DtcScreenState.Loaded)?.result?.totalCount ?: 0
-    var showOverviewTab by remember { mutableStateOf(true) }
-    var showHealthTab by remember { mutableStateOf(false) }
-    var showDtcTab by remember { mutableStateOf(false) }
-    var showSettings by remember { mutableStateOf(false) }
-    var showAbout by remember { mutableStateOf(false) }
-    val showLiveTab = !showOverviewTab && !showHealthTab && !showDtcTab
+    val activeTab by viewModel.activeTab.collectAsState()
+    var showFocusModes by rememberSaveable { mutableStateOf(false) }
+    var showSettings by rememberSaveable { mutableStateOf(false) }
+    var showAbout by rememberSaveable { mutableStateOf(false) }
 
-    val onNonOverviewTab = !showOverviewTab && !showSettings && !showAbout
+    fun selectTab(tab: ActiveTab) {
+        showFocusModes = false
+        if (tab == ActiveTab.HEALTH && fuelTrimFocused) viewModel.setFuelTrimFocused(false)
+        viewModel.setActiveTab(tab)
+        if (tab == ActiveTab.DTC) viewModel.readDtcs()
+    }
+
     BackHandler(enabled = showSettings) { showSettings = false }
     BackHandler(enabled = showAbout) { showAbout = false }
-    BackHandler(enabled = onNonOverviewTab) {
-        showOverviewTab = true; showHealthTab = false; showDtcTab = false
-        viewModel.setActiveTab(ActiveTab.OVERVIEW)
+    BackHandler(enabled = activeTab != ActiveTab.OVERVIEW && !showSettings && !showAbout) {
+        selectTab(ActiveTab.OVERVIEW)
     }
-
-    fun navigateToHealth() {
-        showHealthTab = true; showOverviewTab = false; showDtcTab = false
-        viewModel.setActiveTab(ActiveTab.HEALTH)
-    }
-    fun navigateToDtcs() {
-        showDtcTab = true; showOverviewTab = false; showHealthTab = false
-        viewModel.setActiveTab(ActiveTab.DTC)
-        viewModel.readDtcs()
-    }
-    val isPortrait = LocalConfiguration.current.orientation == Configuration.ORIENTATION_PORTRAIT
     val context = LocalContext.current
     val view = LocalView.current
     DisposableEffect(Unit) {
@@ -109,180 +100,84 @@ fun DashboardScreen(viewModel: MainViewModel) {
                     driveEndDetected = driveEndDetected,
                     onAbout = { showAbout = true }, onSettings = { showSettings = true },
                     onEndDrive = viewModel::disconnect,
+                    onExportCsv = { exportCsv("obd_session.csv") },
+                    canExportCsv = chartData.isNotEmpty(),
                 )
                 HorizontalDivider(color = Border)
             }
 
-            // ── Main content — adaptive layout ────────────────────────────────
-            if (isPortrait) {
-                // Portrait: chart on top, sensor list below
-                if (showOverviewTab) {
-                    OverviewScreen(
-                        latestValues       = latestValues,
-                        chartData          = chartData,
-                        healthState        = healthState,
-                        gForce             = gForce,
-                        peakGForce         = peakGForce,
-                        onResetPeaks       = viewModel::resetPeakGForce,
-                        modifier           = Modifier.fillMaxWidth().weight(1f),
-                    )
-                } else if (showDtcTab) {
-                    DtcScreen(
-                        state    = dtcScreenState,
-                        onRead   = viewModel::readDtcs,
-                        onClear  = viewModel::clearDtcs,
-                        onSearchDtc = context::searchForDtc,
+            if (activeTab == ActiveTab.OVERVIEW) {
+                OverviewScreen(
+                    latestValues       = latestValues,
+                    adapterName        = (connectionState as? ConnectionState.Connected)?.deviceName,
+                    demo               = viewModel.isDemoSession,
+                    rates              = viewModel.readRates.collectAsState(initial = emptyMap()).value,
+                    ecuResponseMs      = viewModel.ecuResponseMs.collectAsState().value,
+                    chartData          = chartData,
+                    healthState        = healthState,
+                    gForce             = gForce,
+                    peakGForce         = peakGForce,
+                    onResetPeaks       = viewModel::resetPeakGForce,
+                    modifier           = Modifier.fillMaxWidth().weight(1f),
+                )
+            } else if (activeTab == ActiveTab.DTC) {
+                DtcScreen(
+                    state    = dtcScreenState,
+                    clearHistory = viewModel.clearHistory.collectAsState().value,
+                    onRead   = viewModel::readDtcs,
+                    onClear  = viewModel::clearDtcs,
+                    onSearchDtc = context::searchForDtc,
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                )
+            } else if (activeTab == ActiveTab.HEALTH) {
+                if (fuelTrimFocused) {
+                    FuelTrimDivePanel(
+                        chartData = chartData,
+                        latestValues = latestValues,
+                        healthState = healthState,
+                        onClose = { viewModel.setFuelTrimFocused(false) },
                         modifier = Modifier.fillMaxWidth().weight(1f),
                     )
-                } else if (showHealthTab) {
-                    if (fuelTrimFocused) {
-                        FuelTrimDivePanel(
-                            chartData = chartData,
-                            latestValues = latestValues,
-                            healthState = healthState,
-                            onClose = { viewModel.setFuelTrimFocused(false) },
-                            modifier = Modifier.fillMaxWidth().weight(1f),
-                        )
-                    } else {
-                        VehicleHealthScreen(
-                            healthState = healthState,
-                            activeFindings = activeFindings,
-                            findingEventLog = findingEventLog,
-                            autoUpdateEnabled = healthAutoUpdateEnabled,
-                            onToggleAutoUpdate = viewModel::toggleHealthAutoUpdate,
-                            onOpenFuelTrimDive = { viewModel.setFuelTrimFocused(true) },
-                            onOpenDtcs = { navigateToDtcs() },
-                            modifier = Modifier.fillMaxWidth().weight(1f),
-                        )
-                    }
-                } else {
-                    LiveLineChart(
-                        chartData = chartData,
-                        enabledPids = enabledPids,
-                        normalize = normalizeChart,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
-                            .padding(8.dp),
+                } else if (showFocusModes) {
+                    FocusModesScreen(
+                        onBack = { showFocusModes = false },
+                        onFuelTrim = { viewModel.setFuelTrimFocused(true) },
+                        modifier = Modifier.fillMaxWidth().weight(1f),
                     )
-                }
-
-                if (showLiveTab) {
-                    HorizontalDivider(color = Border, thickness = 0.5.dp)
-
-                    SensorSidebar(
-                        pids = PidRegistry.live,
-                        enabledPids = enabledPids,
-                        latestValues = latestValues,
-                        onToggle = viewModel::togglePid,
-                        onEnableAll = viewModel::enableAllPids,
-                        onDisableAll = viewModel::disableAllPids,
-                        normalizeChart = normalizeChart,
-                        onToggleNormalize = viewModel::toggleNormalizeChart,
-                        onExportCsv = { exportCsv("obd_session.csv") },
-                        canExportCsv = chartData.isNotEmpty(),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 260.dp),
+                } else {
+                    VehicleHealthScreen(
+                        healthState = healthState,
+                        activeFindings = activeFindings,
+                        findingEventLog = findingEventLog,
+                        pastFindings = viewModel.pastFindings.collectAsState().value,
+                        autoUpdateEnabled = healthAutoUpdateEnabled,
+                        onToggleAutoUpdate = viewModel::toggleHealthAutoUpdate,
+                        onOpenFocusModes = { showFocusModes = true },
+                        onOpenDtcs = { selectTab(ActiveTab.DTC) },
+                        modifier = Modifier.fillMaxWidth().weight(1f),
                     )
                 }
             } else {
-                // Landscape: sidebar left, chart right
-                Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    if (showLiveTab) {
-                        SensorSidebar(
-                            pids = PidRegistry.live,
-                            enabledPids = enabledPids,
-                            latestValues = latestValues,
-                            onToggle = viewModel::togglePid,
-                            onEnableAll = viewModel::enableAllPids,
-                            onDisableAll = viewModel::disableAllPids,
-                            normalizeChart = normalizeChart,
-                            onToggleNormalize = viewModel::toggleNormalizeChart,
-                            onExportCsv = { exportCsv("obd_session.csv") },
-                            canExportCsv = chartData.isNotEmpty(),
-                            modifier = Modifier
-                                .width(240.dp)
-                                .fillMaxHeight(),
-                        )
-
-                        VerticalDivider(color = Border, thickness = 0.5.dp)
-                    }
-
-                    if (showOverviewTab) {
-                        OverviewScreen(
-                            latestValues       = latestValues,
-                            chartData          = chartData,
-                            healthState        = healthState,
-                            gForce             = gForce,
-                            peakGForce         = peakGForce,
-                            onResetPeaks       = viewModel::resetPeakGForce,
-                            modifier           = Modifier.weight(1f).fillMaxHeight(),
-                        )
-                    } else if (showDtcTab) {
-                        DtcScreen(
-                            state    = dtcScreenState,
-                            onRead   = viewModel::readDtcs,
-                            onClear  = viewModel::clearDtcs,
-                            onSearchDtc = context::searchForDtc,
-                            modifier = Modifier.weight(1f).fillMaxHeight(),
-                        )
-                    } else if (showHealthTab) {
-                        if (fuelTrimFocused) {
-                            FuelTrimDivePanel(
-                                chartData = chartData,
-                                latestValues = latestValues,
-                                healthState = healthState,
-                                onClose = { viewModel.setFuelTrimFocused(false) },
-                                modifier = Modifier.weight(1f).fillMaxHeight(),
-                            )
-                        } else {
-                            VehicleHealthScreen(
-                                healthState = healthState,
-                                activeFindings = activeFindings,
-                                findingEventLog = findingEventLog,
-                                autoUpdateEnabled = healthAutoUpdateEnabled,
-                                onToggleAutoUpdate = viewModel::toggleHealthAutoUpdate,
-                                onOpenFuelTrimDive = { viewModel.setFuelTrimFocused(true) },
-                                onOpenDtcs = { navigateToDtcs() },
-                                modifier = Modifier.weight(1f).fillMaxHeight(),
-                            )
-                        }
-                    } else {
-                        LiveLineChart(
-                            chartData = chartData,
-                            enabledPids = enabledPids,
-                            normalize = normalizeChart,
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                                .padding(8.dp),
-                        )
-                    }
+                SensorSidebar(
+                    pids = PidRegistry.live,
+                    enabledPids = enabledPids,
+                    latestValues = latestValues,
+                    rates = viewModel.readRates.collectAsState(initial = emptyMap()).value,
+                    onToggle = viewModel::togglePid,
+                    onSetEnabled = viewModel::setPidsEnabled,
+                    normalizeChart = normalizeChart,
+                    onToggleNormalize = viewModel::toggleNormalizeChart,
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                ) { chartModifier ->
+                    LiveLineChart(chartData, enabledPids, normalizeChart, chartModifier.padding(8.dp))
                 }
             }
             HorizontalDivider(color = Border)
             DashboardTabs(
-                selected = when {
-                    showOverviewTab -> ActiveTab.OVERVIEW
-                    showHealthTab -> ActiveTab.HEALTH
-                    showDtcTab -> ActiveTab.DTC
-                    else -> ActiveTab.LIVE
-                },
+                selected = activeTab,
                 findingCount = activeFindingCount,
                 dtcCount = dtcCount,
-                onSelect = { tab ->
-                    when (tab) {
-                        ActiveTab.HEALTH -> navigateToHealth()
-                        ActiveTab.DTC -> navigateToDtcs()
-                        else -> {
-                            showOverviewTab = tab == ActiveTab.OVERVIEW
-                            showHealthTab = false
-                            showDtcTab = false
-                            viewModel.setActiveTab(tab)
-                        }
-                    }
-                },
+                onSelect = ::selectTab,
             )
         }
     }

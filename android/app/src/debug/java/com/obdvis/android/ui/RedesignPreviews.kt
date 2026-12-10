@@ -42,9 +42,9 @@ private val previewHealth = HealthState.Ready(DiagnosticSummary(
 fun OverviewRedesignPreview() {
     OBDvisTheme {
         Column {
-            SessionHeader("Demo Mode", false, {}, {}, {})
+            SessionHeader("Demo Mode", false, {}, {}, {}, {}, true)
             OverviewScreen(previewValues, emptyMap(), previewHealth,
-                0.05f to 0.02f, PeakGForce(), {}, Modifier.weight(1f))
+                0.05f to 0.02f, PeakGForce(), {}, Modifier.weight(1f), adapterName = "Demo Mode", demo = true)
             DashboardTabs(ActiveTab.OVERVIEW, 1, 0, {})
         }
     }
@@ -83,8 +83,12 @@ fun DtcRedesignPreview() {
 @Composable
 fun SensorsRedesignPreview() {
     OBDvisTheme {
-        SensorSidebar(PidRegistry.live, PidRegistry.live.take(4).toSet(), previewValues,
-            {}, {}, {}, false, {}, {}, false, Modifier.fillMaxSize())
+        PreviewHost {
+            SensorSidebar(PidRegistry.live, PidRegistry.live.take(4).toSet(), previewValues,
+                mapOf("rpm" to 4.2f, "speed" to 2.8f), {}, { _, _ -> }, false, {}, Modifier.fillMaxSize()) {
+                androidx.compose.foundation.layout.Spacer(it)
+            }
+        }
     }
 }
 

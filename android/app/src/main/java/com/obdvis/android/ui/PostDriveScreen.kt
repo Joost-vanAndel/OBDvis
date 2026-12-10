@@ -1,7 +1,8 @@
 package com.obdvis.android.ui
 
 import com.obdvis.android.ui.components.AppHeader
-import com.obdvis.android.ui.components.SectionHeading
+import com.obdvis.android.ui.dtc.ClearHistory
+import androidx.compose.ui.geometry.Offset
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -19,7 +20,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
@@ -32,7 +35,7 @@ import com.obdvis.android.domain.health.OperatingState
 import com.obdvis.android.domain.health.PostDriveData
 import com.obdvis.android.ui.theme.*
 import java.util.concurrent.TimeUnit
-import kotlin.math.sqrt
+import kotlin.math.roundToInt
 
 @Composable
 fun PostDriveScreen(
@@ -85,9 +88,10 @@ fun PostDriveScreen(
                 SessionOverviewCard(data)
                 PeakValuesCard(data)
                 OperatingStatesCard(data)
-                NotableFindingsCard(data)
-                DtcSummaryCard(data, onSearchDtc)
                 GForceCard(data)
+                DtcSummaryCard(data, onSearchDtc)
+                ClearHistory(data.clearHistory, onSearchDtc, "No DTC clears saved with this drive.")
+                NotableFindingsCard(data)
             }
         }
 
@@ -126,8 +130,7 @@ private fun SummaryCard(
             .padding(vertical = AppSpace.xs),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        SectionHeading(title)
-        HorizontalDivider(color = Border)
+        Text(title.uppercase(), style = AppType.instrumentLabel, color = SubText)
         content()
     }
 }
@@ -143,72 +146,85 @@ private fun SessionOverviewCard(data: PostDriveData) {
     }
 
     SummaryCard("Session") {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(24.dp),
-        ) {
-            OverviewStat("Duration", durationText, modifier = Modifier.weight(1f))
-            OverviewStat("Health checks", "${data.totalHealthChecks}", modifier = Modifier.weight(1f))
-            if (!data.dtcResult.isEmpty) {
-                OverviewStat("Active DTCs", "${data.dtcResult.totalCount}", modifier = Modifier.weight(1f))
+        MetricGrid(listOf(
+            "Duration" to if (totalMinutes == 0L) "${data.durationMs / 1000}s" else durationText,
+            "Average read rate" to (data.averageReadRateHz?.let { "%.1f Hz".format(it) } ?: "—"),
+            "Health checks" to data.totalHealthChecks.toString(),
+            "Active DTCs" to data.dtcResult.totalCount.toString(),
+        ), highlight = if (data.dtcResult.isEmpty) null else "Active DTCs", labelsFirst = false, columns = 2)
+    }
+}
+
+@Composable
+private fun MetricGrid(
+    metrics: List<Pair<String, String>>,
+    highlight: String? = null,
+    labelsFirst: Boolean = true,
+    columns: Int = 3,
+) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val count = minOf(columns, (maxWidth.value / (88f * LocalDensity.current.fontScale)).toInt().coerceAtLeast(1))
+        Column(verticalArrangement = Arrangement.spacedBy(AppSpace.xs)) {
+            metrics.chunked(count).forEach { row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(AppSpace.xs)) {
+                    row.forEach { (label, value) ->
+                        val accent = if (label == highlight) SpeedSignal else OnSurface
+                        Column(Modifier.weight(1f).semantics(mergeDescendants = true) {}
+                            .background(Surface, MaterialTheme.shapes.small)
+                            .border(1.dp, if (label == highlight) SpeedSignal else Border, MaterialTheme.shapes.small)
+                            .padding(AppSpace.xs), verticalArrangement = Arrangement.spacedBy(AppSpace.xxs)) {
+                            if (labelsFirst) Text(label, style = MaterialTheme.typography.labelSmall, color = SubText)
+                            Text(value, style = MaterialTheme.typography.titleMedium.merge(AppType.numeric), color = accent)
+                            if (!labelsFirst) Text(label, style = MaterialTheme.typography.labelSmall, color = SubText)
+                        }
+                    }
+                    repeat(count - row.size) { Spacer(Modifier.weight(1f)) }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun OverviewStat(label: String, value: String, modifier: Modifier = Modifier) {
-    Column(modifier = modifier) {
-        Text(
-            value,
-            color = OnSurface,
-            style = AppType.reading,
-        )
-        Text(
-            label,
-            color = SubText,
-            fontSize = 12.sp,
-        )
-    }
-}
-
-@Composable
 private fun OperatingStatesCard(data: PostDriveData) {
-    val breakdown = data.operatingStateBreakdown
-    val total = data.totalHealthChecks.coerceAtLeast(1)
-    val order = listOf(
-        OperatingState.COLD_START,
-        OperatingState.WARM_IDLE,
-        OperatingState.CRUISE,
-        OperatingState.ACCELERATION,
-        OperatingState.DECELERATION,
-        OperatingState.EV_DRIVE,
-        OperatingState.UNKNOWN,
-    )
-
+    val counts = data.operatingStateBreakdown.filterValues { it > 0 }.toSortedMap()
+    val total = counts.values.sum()
     SummaryCard("Operating states") {
-        order.forEach { state ->
-            val count = breakdown[state] ?: 0
-            if (count == 0) return@forEach
-            val pct = count * 100 / total
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(
-                    state.label,
-                    color = OnSurface,
-                    fontSize = 13.sp,
-                    modifier = Modifier.weight(1.3f),
-                )
-                LinearProgressIndicator(
-                    progress = { count.toFloat() / total },
-                    modifier = Modifier.weight(1f).height(6.dp),
-                    color = Primary,
-                    trackColor = Border,
-                )
-                Text("$pct%", color = SubText, fontSize = 12.sp, modifier = Modifier.widthIn(min = 40.dp))
+        if (total == 0) {
+            Text("No operating states recorded.", color = SubText)
+            return@SummaryCard
+        }
+        Column(Modifier.fillMaxWidth().background(Surface, MaterialTheme.shapes.medium)
+            .border(1.dp, Border, MaterialTheme.shapes.medium).padding(AppSpace.md),
+            verticalArrangement = Arrangement.spacedBy(AppSpace.xs)) {
+            Box(Modifier.align(Alignment.CenterHorizontally).size(148.dp), contentAlignment = Alignment.Center) {
+                Canvas(Modifier.fillMaxSize().padding(12.dp)) {
+                    var angle = -90f
+                    counts.forEach { (state, count) ->
+                        val sweep = count * 360f / total
+                        drawArc(state.displayColor, angle, sweep, false, style = Stroke(17.dp.toPx()))
+                        angle += sweep
+                    }
+                }
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("$total", style = AppType.reading)
+                    Text("checks", style = MaterialTheme.typography.labelSmall, color = SubText)
+                }
+            }
+            HorizontalDivider(color = Border)
+            val columns = if (LocalDensity.current.fontScale > 1.15f) 1 else 2
+            counts.entries.chunked(columns).forEach { entries ->
+                Row(horizontalArrangement = Arrangement.spacedBy(AppSpace.md)) {
+                    entries.forEach { (state, count) ->
+                        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(AppSpace.xxs)) {
+                            Spacer(Modifier.size(8.dp).background(state.displayColor, CircleShape))
+                            Text(state.label, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                            Text("${(100f * count / total).roundToInt()}%", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                    repeat(columns - entries.size) { Spacer(Modifier.weight(1f)) }
+                }
             }
         }
     }
@@ -216,93 +232,62 @@ private fun OperatingStatesCard(data: PostDriveData) {
 
 @Composable
 private fun PeakValuesCard(data: PostDriveData) {
-    val peaks = listOfNotNull(
-        data.peakRpm?.let { "Peak RPM" to "%.0f".format(it) },
-        data.peakSpeedKph?.let { "Peak speed" to "%.0f km/h".format(it) },
-        data.peakCoolantTempC?.let { "Peak coolant" to "%.0f °C".format(it) },
-    )
-    if (peaks.isEmpty()) return
-
     SummaryCard("Peak readings") {
-        peaks.forEach { (label, value) ->
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(AppSpace.md)) {
-                Text(label, color = SubText, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                Text(value, color = OnSurface, style = MaterialTheme.typography.titleMedium.merge(AppType.numeric))
+        MetricGrid(buildList {
+            add("RPM" to (data.peakRpm?.let { "%,.0f".format(it) } ?: "—"))
+            add("Speed" to (data.peakSpeedKph?.let { "%.0f km/h".format(it) } ?: "—"))
+            add("Coolant" to (data.peakCoolantTempC?.let { "%.0f °C".format(it) } ?: "—"))
+            data.peakOilTempC?.let { add("Oil" to "%.0f °C".format(it)) }
+        }, columns = if (data.peakOilTempC == null) 3 else 2)
+    }
+}
+
+@Composable
+private fun GForceCard(data: PostDriveData) {
+    SummaryCard("G-force peaks") {
+        val peaks = data.peakGForce
+        if (peaks == null) {
+            Text("No G-force readings recorded.", style = MaterialTheme.typography.bodySmall, color = SubText)
+        } else {
+            val scale = kotlin.math.ceil(maxOf(peaks.left, peaks.right, peaks.forward, peaks.backward)).coerceAtLeast(1f)
+            Column(Modifier.fillMaxWidth().background(Surface, MaterialTheme.shapes.medium).padding(AppSpace.sm),
+                horizontalAlignment = Alignment.CenterHorizontally) {
+                DirectionalPeak("Braking", peaks.backward, PrimaryVar)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+                    Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { DirectionalPeak("Left", peaks.left, EngineSignal) }
+                    Canvas(Modifier.size(100.dp).padding(AppSpace.xs)) {
+                        val dotRadius = 4.dp.toPx()
+                        val radius = size.minDimension / 2f - dotRadius
+                        drawCircle(Border, radius, style = Stroke(1.dp.toPx()))
+                        drawCircle(Border, radius / 2f, style = Stroke(1.dp.toPx()))
+                        val horizontal = Offset(radius, 0f)
+                        val vertical = Offset(0f, radius)
+                        drawLine(Border, center - horizontal, center + horizontal, 1.dp.toPx())
+                        drawLine(Border, center - vertical, center + vertical, 1.dp.toPx())
+                        drawCircle(OnSurface, 2.dp.toPx())
+                        fun peakDot(direction: Offset, value: Float, color: Color) {
+                            if (value > 0f) drawCircle(color, dotRadius, center + direction * (value / scale))
+                        }
+                        peakDot(-horizontal, peaks.left, EngineSignal)
+                        peakDot(horizontal, peaks.right, EngineSignal)
+                        peakDot(-vertical, peaks.backward, PrimaryVar)
+                        peakDot(vertical, peaks.forward, PrimaryVar)
+                    }
+                    Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { DirectionalPeak("Right", peaks.right, EngineSignal) }
+                }
+                DirectionalPeak("Acceleration", peaks.forward, PrimaryVar)
+                Text("Outer ring %.0f g".format(scale), Modifier.padding(top = AppSpace.xs),
+                    style = MaterialTheme.typography.labelSmall, color = SubText)
             }
         }
     }
 }
 
 @Composable
-private fun GForceCard(data: PostDriveData) {
-    val pg = data.peakGForce ?: return
-    if (pg.left + pg.right + pg.forward + pg.backward < 0.05f) return
-
-    SummaryCard("G-force peaks") {
-        Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-            Box(
-                modifier = Modifier.width(220.dp).height(160.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                val peakDotColor = Danger
-
-                Canvas(modifier = Modifier.size(130.dp)) {
-                    val s  = minOf(size.width, size.height)
-                    val cx = size.width  / 2f
-                    val cy = size.height / 2f
-                    val r  = s * 0.42f
-
-                    // 0.5 g ring
-                    drawCircle(
-                        color  = Border.copy(alpha = 0.45f),
-                        radius = r * 0.5f,
-                        center = Offset(cx, cy),
-                        style  = Stroke(width = 1.dp.toPx()),
-                    )
-                    // 1 g ring
-                    drawCircle(
-                        color  = Border,
-                        radius = r,
-                        center = Offset(cx, cy),
-                        style  = Stroke(width = 1.5.dp.toPx()),
-                    )
-                    // crosshairs
-                    val hairColor = Border.copy(alpha = 0.4f)
-                    drawLine(hairColor, Offset(cx - r, cy), Offset(cx + r, cy), 1.dp.toPx())
-                    drawLine(hairColor, Offset(cx, cy - r), Offset(cx, cy + r), 1.dp.toPx())
-                    // centre point
-                    drawCircle(Border.copy(alpha = 0.6f), r * 0.055f, Offset(cx, cy))
-                    drawCircle(OnSurface, r * 0.028f, Offset(cx, cy))
-
-                    // Peak dots — each placed on its axis, clamped to the 1 g ring
-                    fun drawPeakDot(lat: Float, lon: Float) {
-                        val g = sqrt(lat * lat + lon * lon).coerceAtLeast(0.001f)
-                        val clamped = g.coerceAtMost(1f)
-                        val px = cx + (lat / g) * clamped * r
-                        val py = cy - (lon / g) * clamped * r
-                        drawCircle(peakDotColor.copy(alpha = 0.25f), r * 0.16f, Offset(px, py))
-                        drawCircle(peakDotColor, r * 0.10f, Offset(px, py))
-                    }
-
-                    if (pg.forward  > 0.05f) drawPeakDot(0f,         pg.forward)
-                    if (pg.backward > 0.05f) drawPeakDot(0f,        -pg.backward)
-                    if (pg.left     > 0.05f) drawPeakDot(-pg.left,   0f)
-                    if (pg.right    > 0.05f) drawPeakDot(pg.right,   0f)
-                }
-
-                val labelColor = SubText
-                val labelSize  = 9.sp
-                Text("↑ %.2fg".format(pg.forward),  color = labelColor, fontSize = labelSize,
-                    modifier = Modifier.align(Alignment.TopCenter))
-                Text("↓ %.2fg".format(pg.backward), color = labelColor, fontSize = labelSize,
-                    modifier = Modifier.align(Alignment.BottomCenter))
-                Text("← %.2fg".format(pg.left),     color = labelColor, fontSize = labelSize,
-                    modifier = Modifier.align(Alignment.CenterStart))
-                Text("→ %.2fg".format(pg.right),    color = labelColor, fontSize = labelSize,
-                    modifier = Modifier.align(Alignment.CenterEnd))
-            }
-        }
+private fun DirectionalPeak(label: String, value: Float, color: Color) {
+    Column(Modifier.semantics(mergeDescendants = true) {}, horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(label, style = MaterialTheme.typography.labelSmall, color = SubText)
+        Text("%.2f g".format(value), style = MaterialTheme.typography.titleSmall.merge(AppType.numeric), color = color)
     }
 }
 
@@ -421,8 +406,8 @@ private fun FindingRow(agg: AggregatedFinding, sessionStartMs: Long) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, Border, RoundedCornerShape(8.dp))
-            .background(SurfaceVar, RoundedCornerShape(8.dp))
+            .border(1.dp, agg.finding.severity.severityColor.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+            .background(Surface, RoundedCornerShape(8.dp))
             .padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {

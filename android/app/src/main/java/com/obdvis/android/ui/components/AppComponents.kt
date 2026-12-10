@@ -11,6 +11,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.FiberManualRecord
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.StopCircle
@@ -34,7 +35,7 @@ import androidx.compose.ui.unit.dp
 
 @Composable
 fun SessionHeader(deviceName: String, driveEndDetected: Boolean, onAbout: () -> Unit,
-    onSettings: () -> Unit, onEndDrive: () -> Unit) {
+    onSettings: () -> Unit, onEndDrive: () -> Unit, onExportCsv: () -> Unit, canExportCsv: Boolean) {
     Row(Modifier.fillMaxWidth().padding(start = AppSpace.md, end = AppSpace.xxs,
         top = AppSpace.xs, bottom = AppSpace.xs), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(AppSpace.xxs)) {
@@ -45,6 +46,7 @@ fun SessionHeader(deviceName: String, driveEndDetected: Boolean, onAbout: () -> 
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
+        IconButton(onClick = onExportCsv, enabled = canExportCsv) { Icon(Icons.Default.Download, "Save CSV") }
         IconButton(onClick = onAbout) { Icon(Icons.Default.Info, "About", tint = SubText) }
         IconButton(onClick = onSettings) { Icon(Icons.Default.Settings, "Settings", tint = SubText) }
         IconButton(onClick = onEndDrive) {

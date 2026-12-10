@@ -3,6 +3,8 @@
  */
 package com.obdvis.android.ui.theme
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -104,7 +106,7 @@ fun OBDvisTheme(content: @Composable () -> Unit) {
         ),
     ) {
         // Establish background and content colors even on screens opened outside Dashboard.
-        androidx.compose.material3.Surface(modifier = Modifier.fillMaxSize(), color = Background) {
+        androidx.compose.material3.Surface(modifier = Modifier.fillMaxSize().background(Background).safeDrawingPadding(), color = Background) {
             content()
         }
     }

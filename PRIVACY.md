@@ -9,6 +9,11 @@ linear acceleration sensor values needed for the in-app experience. This data is
 on the device for dashboards, health checks, charts, Android Auto templates, notifications,
 and post-drive summaries.
 
+After an adapter acknowledges a DTC clear, OBDvis stores the time and the previously
+reported stored and pending codes on the device, grouped by the adapter's Bluetooth
+address. Saved drive summaries include clears acknowledged during that drive. Demo clears
+are included in saved demo drives and are kept separate from adapter history.
+
 The active app does not upload vehicle data, DTCs, Bluetooth device information, location,
 or driving summaries to a remote service.
 

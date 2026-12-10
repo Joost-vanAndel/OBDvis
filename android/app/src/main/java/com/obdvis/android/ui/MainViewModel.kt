@@ -5,6 +5,7 @@ import android.app.Application
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.content.Context
+import android.os.SystemClock
 import com.obdvis.android.domain.model.BluetoothDeviceInfo
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -20,6 +21,8 @@ import com.obdvis.android.domain.model.SensorSample
 import com.obdvis.android.AppSettings
 import com.obdvis.android.NotificationHelper
 import com.obdvis.android.OBDVisApp
+import com.obdvis.android.domain.health.CodeClear
+import com.obdvis.android.data.history.ClearedCodeHistory
 import com.obdvis.android.data.history.DriveHistoryStore
 import com.obdvis.android.domain.health.DiagnosticSummary
 import com.obdvis.android.domain.health.DiagnosticsInterpreter
@@ -59,7 +62,8 @@ import java.util.UUID
 enum class ActiveTab { OVERVIEW, LIVE, HEALTH, DTC }
 
 private val SPP_UUID: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
-private const val MAX_ENTRIES = 600        // ~60 s of data at ~10 Hz
+private const val MIN_CHART_ENTRIES = 600
+private const val CHART_HISTORY_SECONDS = 180f
 private const val ENGINE_RUNNING_RPM = 200f
 private const val ENGINE_OFF_RPM = 50f
 private const val ENGINE_OFF_DELAY_MS = 5_000L
@@ -80,6 +84,15 @@ class MainViewModel(
         DriveHistoryStore(File(it.filesDir, "drive_history"))
     },
 ) : ViewModel() {
+
+    private val codeHistoryStore = application?.let(::ClearedCodeHistory)
+    private var adapterAddress: String? = null
+    var isDemoSession = false
+        private set
+    private val _clearHistory = MutableStateFlow<List<CodeClear>>(emptyList())
+    val clearHistory = _clearHistory.asStateFlow()
+    private val _pastFindings = MutableStateFlow<List<FindingRecord>>(emptyList())
+    val pastFindings = _pastFindings.asStateFlow()
 
     private val sharedAutoState = (application as? OBDVisApp)?.sharedAutoState
 
@@ -170,10 +183,19 @@ class MainViewModel(
     private val _latestValues = MutableStateFlow<Map<String, Float>>(emptyMap())
     val latestValues: StateFlow<Map<String, Float>> = _latestValues.asStateFlow()
 
+    private val _ecuResponseMs = MutableStateFlow<Long?>(null)
+    val ecuResponseMs = _ecuResponseMs.asStateFlow()
+
     private val _chartData = MutableStateFlow<Map<String, List<Entry>>>(emptyMap())
     val chartData: StateFlow<Map<String, List<Entry>>> = _chartData.asStateFlow()
 
     private val sampleStore = SampleStore()
+    val readRates = kotlinx.coroutines.flow.flow {
+        while (true) {
+            emit(sampleStore.readRates())
+            delay(1_000)
+        }
+    }
 
     private var sessionJob: Job? = null
     private var bgHealthJob: Job? = null
@@ -183,6 +205,7 @@ class MainViewModel(
     @Volatile private var activeSession: Session? = null
     @Volatile private var engineWasRunning = false
     private var sessionStartMs = 0L
+    private var sessionStartElapsedMs = 0L
     private var lastCapturedSessionStartMs: Long? = null
 
     @SuppressLint("MissingPermission")
@@ -282,6 +305,7 @@ class MainViewModel(
         val now = System.currentTimeMillis()
         val updatedRecords = findingStateManager.merge(summary.findings, summary.eligibleFindingIds, now)
         _activeFindings.value = updatedRecords
+        _pastFindings.value = findingStateManager.clearedFindings().sortedByDescending { it.lastSeenMs }
         _findingEventLog.value = findingStateManager.eventLog()
         operatingStateCounts[summary.operatingState] =
             (operatingStateCounts[summary.operatingState] ?: 0) + 1
@@ -309,13 +333,16 @@ class MainViewModel(
         val device = info.device
         if (_connectionState.value is ConnectionState.Connecting) return
         disconnect()
-        if (_activeTab.value == ActiveTab.HEALTH) _healthAutoUpdateEnabled.value = true
 
+        adapterAddress = info.address
+        _clearHistory.value = codeHistoryStore?.load(info.address).orEmpty()
         _connectionState.value = ConnectionState.Connecting
         _latestValues.value = emptyMap()
         _chartData.value = emptyMap()
+        _ecuResponseMs.value = null
         sampleStore.clear()
-        peakRpm = 0f; peakSpeedKph = 0f; peakCoolantTempC = 0f
+        peakRpm = null; peakSpeedKph = null; peakCoolantTempC = null
+        peakOilTempC = null
 
         sessionJob = viewModelScope.launch(Dispatchers.IO) {
             var btSocket: android.bluetooth.BluetoothSocket? = null
@@ -332,9 +359,11 @@ class MainViewModel(
 
                 val session = OBDSession(socketStream, ::pidsForActiveTab, ::currentWeightFn, sampleStore)
                 activeSession = session
-                sessionStartMs = System.currentTimeMillis()
+                markSessionStart()
                 engineWasRunning = false
                 _peakGForce.value = PeakGForce()
+                drivePeakGForce = null
+                _gForce.value = 0f to 0f
                 _connectionState.value = ConnectionState.Connected(info.name)
                 startDriveCheckpointing()
                 startBackgroundChecks()
@@ -388,35 +417,43 @@ class MainViewModel(
         }
 
         when (sample.pidId) {
-            "rpm"     -> if (sample.value > peakRpm)          peakRpm = sample.value
-            "speed"   -> if (sample.value > peakSpeedKph)     peakSpeedKph = sample.value
-            "coolant" -> if (sample.value > peakCoolantTempC)  peakCoolantTempC = sample.value
+            "rpm"     -> peakRpm = maxOf(peakRpm ?: sample.value, sample.value)
+            "speed"   -> peakSpeedKph = maxOf(peakSpeedKph ?: sample.value, sample.value)
+            "oil_temp" -> peakOilTempC = maxOf(peakOilTempC ?: sample.value, sample.value)
+            "coolant" -> peakCoolantTempC = maxOf(peakCoolantTempC ?: sample.value, sample.value)
         }
 
+        if (sample.pidId != "obd_voltage") _ecuResponseMs.value = sample.latencyMs
         sampleStore.add(sample)
         _latestValues.update { it + (sample.pidId to sample.value) }
         _chartData.update { current ->
             val entries = (current[sample.pidId] ?: emptyList()).toMutableList()
             entries.add(Entry(sample.elapsedSeconds, sample.value))
-            if (entries.size > MAX_ENTRIES) entries.removeAt(0)
-            current + (sample.pidId to entries.toList())
+            val cutoff = sample.elapsedSeconds - CHART_HISTORY_SECONDS
+            val expired = entries.indexOfFirst { it.x >= cutoff }.coerceAtLeast(0)
+            val trim = expired.coerceAtMost((entries.size - MIN_CHART_ENTRIES).coerceAtLeast(0))
+            current + (sample.pidId to if (trim > 0) entries.drop(trim) else entries)
         }
     }
 
     fun startDemo() {
         if (_connectionState.value is ConnectionState.Connecting) return
         disconnect()
-        if (_activeTab.value == ActiveTab.HEALTH) _healthAutoUpdateEnabled.value = true
 
+        isDemoSession = true
         _connectionState.value = ConnectionState.Connected("Demo Mode")
         _latestValues.value = emptyMap()
         _chartData.value = emptyMap()
+        _ecuResponseMs.value = null
         sampleStore.clear()
-        peakRpm = 0f; peakSpeedKph = 0f; peakCoolantTempC = 0f
+        peakRpm = null; peakSpeedKph = null; peakCoolantTempC = null
+        peakOilTempC = null
 
-        sessionStartMs = System.currentTimeMillis()
+        markSessionStart()
         engineWasRunning = false
         _peakGForce.value = PeakGForce()
+        drivePeakGForce = null
+        _gForce.value = 0f to 0f
 
         sessionJob = viewModelScope.launch(Dispatchers.IO) {
             try {
@@ -455,6 +492,10 @@ class MainViewModel(
         _dtcResult.value = DtcReadResult()
         _dtcScreenState.value = DtcScreenState.Idle
         // Reset all per-session health state after capture
+        adapterAddress = null
+        isDemoSession = false
+        _clearHistory.value = emptyList()
+        _pastFindings.value = emptyList()
         findingStateManager.reset()
         _activeFindings.value = emptyMap()
         _findingEventLog.value = emptyList()
@@ -462,8 +503,7 @@ class MainViewModel(
         vehicleStateHistory.clear()
         totalHealthChecks = 0
         _healthState.value = HealthState.Idle
-        _healthAutoUpdateEnabled.value = false
-        _fuelTrimFocused.value = false
+        setActiveTab(ActiveTab.OVERVIEW)
         notifiedFindingIds.clear()
         notificationHelper?.cancelStandingNotification()
         if (_connectionState.value !is ConnectionState.Disconnected) {
@@ -488,9 +528,11 @@ class MainViewModel(
     private val vehicleStateHistory = mutableListOf<VehicleState>()
     private var totalHealthChecks = 0
 
-    private var peakRpm = 0f
-    private var peakSpeedKph = 0f
-    private var peakCoolantTempC = 0f
+    private var peakRpm: Float? = null
+    private var peakSpeedKph: Float? = null
+    private var peakCoolantTempC: Float? = null
+    private var peakOilTempC: Float? = null
+    @Volatile private var drivePeakGForce: PeakGForce? = null
     private val _peakGForce = MutableStateFlow(PeakGForce())
     val peakGForce: StateFlow<PeakGForce> = _peakGForce.asStateFlow()
 
@@ -548,6 +590,11 @@ class MainViewModel(
         }
     }
 
+    private fun markSessionStart() {
+        sessionStartMs = System.currentTimeMillis()
+        sessionStartElapsedMs = SystemClock.elapsedRealtime()
+    }
+
     private fun buildSavedDrive(endMs: Long): SavedDrive {
         val summary = PostDriveData(
             sessionStartMs = sessionStartMs,
@@ -556,10 +603,13 @@ class MainViewModel(
             totalHealthChecks = totalHealthChecks,
             operatingStateCounts = operatingStateCounts.toMap(),
             dtcResult = _dtcResult.value,
-            peakRpm = peakRpm.takeIf { it > 0f },
-            peakSpeedKph = peakSpeedKph.takeIf { it > 0f },
-            peakCoolantTempC = peakCoolantTempC.takeIf { it > 0f },
-            peakGForce = _peakGForce.value.takeIf { it.left + it.right + it.forward + it.backward > 0.05f },
+            peakRpm = peakRpm,
+            peakSpeedKph = peakSpeedKph,
+            peakCoolantTempC = peakCoolantTempC,
+            peakGForce = drivePeakGForce,
+            peakOilTempC = peakOilTempC,
+            averageReadRateHz = sampleStore.averageReadRateHz(SystemClock.elapsedRealtime() - sessionStartElapsedMs),
+            clearHistory = _clearHistory.value.filter { it.timeMs in sessionStartMs..endMs },
         )
         return SavedDrive(summary = summary, csvContent = buildCsvContent())
     }
@@ -589,16 +639,19 @@ class MainViewModel(
 
     /** Reads DTCs from the ECU and updates the DTC screen state. */
     fun readDtcs() {
-        if (activeSession == null) {
+        val session = activeSession
+        if (session == null) {
             _dtcScreenState.value = DtcScreenState.Error("No active session — connect to a vehicle first.")
             return
         }
+        if (_dtcScreenState.value is DtcScreenState.Clearing || _dtcScreenState.value is DtcScreenState.Reading) return
         _dtcScreenState.value = DtcScreenState.Reading
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
-                try { activeSession?.readDtcs() ?: DtcReadResult() }
+                try { session.readDtcs() }
                 catch (e: Exception) { null }
             }
+            if (activeSession !== session) return@launch
             if (result == null) {
                 _dtcScreenState.value = DtcScreenState.Error("Failed to read DTCs from ECU.")
             } else {
@@ -611,13 +664,20 @@ class MainViewModel(
     fun clearDtcs() {
         val session = activeSession ?: return
         val current = _dtcScreenState.value
-        if (current is DtcScreenState.Clearing || current is DtcScreenState.Reading) return
+        if (current !is DtcScreenState.Loaded || current.result.isEmpty) return
+        val address = adapterAddress
 
         _dtcScreenState.value = DtcScreenState.Clearing
         viewModelScope.launch {
             val cleared = withContext(Dispatchers.IO) {
                 try { session.clearDtcs() } catch (_: Exception) { false }
             }
+            if (cleared) {
+                val entry = CodeClear(System.currentTimeMillis(), current.result)
+                val history = address?.let { codeHistoryStore?.prepend(it, entry) }
+                if (activeSession === session) _clearHistory.value = history ?: (listOf(entry) + _clearHistory.value)
+            }
+            if (activeSession !== session) return@launch
             if (!cleared) {
                 _dtcScreenState.value = DtcScreenState.Error("ECU did not acknowledge the clear command.")
                 return@launch
@@ -625,6 +685,7 @@ class MainViewModel(
             val result = withContext(Dispatchers.IO) {
                 try { session.readDtcs() } catch (_: Exception) { DtcReadResult() }
             }
+            if (activeSession !== session) return@launch
             _dtcResult.value = result
             _dtcScreenState.value = DtcScreenState.Loaded(result, justCleared = true)
         }
@@ -672,19 +733,20 @@ class MainViewModel(
         val smoothedLat = alpha * lateralG + (1f - alpha) * prevLat
         val smoothedLon = alpha * longitudinalG + (1f - alpha) * prevLon
         _gForce.value = smoothedLat to smoothedLon
-        val p = _peakGForce.value
-        _peakGForce.value = p.copy(
-            left     = maxOf(p.left,     (-smoothedLat).coerceAtLeast(0f)),
-            right    = maxOf(p.right,    smoothedLat.coerceAtLeast(0f)),
-            forward  = maxOf(p.forward,  smoothedLon.coerceAtLeast(0f)),
-            backward = maxOf(p.backward, (-smoothedLon).coerceAtLeast(0f)),
-        )
+        _peakGForce.value = _peakGForce.value.withReading(smoothedLat, smoothedLon)
+        if (_connectionState.value is ConnectionState.Connected) {
+            drivePeakGForce = (drivePeakGForce ?: PeakGForce()).withReading(smoothedLat, smoothedLon)
+        }
     }
 
     fun resetPeakGForce() { _peakGForce.value = PeakGForce() }
 
-    fun enableAllPids() { _enabledPids.value = PidRegistry.live.toSet() }
-    fun disableAllPids() { _enabledPids.value = emptySet() }
+    fun setPidsEnabled(pids: List<PidDefinition>, enabled: Boolean) {
+        _enabledPids.update { if (enabled) it + pids else it - pids.toSet() }
+    }
+
+    fun enableAllPids() = setPidsEnabled(PidRegistry.live, true)
+    fun disableAllPids() = setPidsEnabled(PidRegistry.live, false)
 
     init {
         driveHistoryStore?.let { store ->

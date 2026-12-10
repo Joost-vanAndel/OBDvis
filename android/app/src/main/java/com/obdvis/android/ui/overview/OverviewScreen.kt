@@ -6,20 +6,30 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import com.obdvis.android.ui.components.SectionHeading
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
@@ -37,6 +47,10 @@ fun OverviewScreen(
     peakGForce: PeakGForce,
     onResetPeaks: () -> Unit,
     modifier: Modifier = Modifier,
+    adapterName: String? = null,
+    demo: Boolean = false,
+    ecuResponseMs: Long? = null,
+    rates: Map<String, Float> = emptyMap(),
 ) {
     val speed = latestValues["speed"]
     val rpm = latestValues["rpm"]
@@ -45,7 +59,7 @@ fun OverviewScreen(
     val battery = latestValues["obd_voltage"] ?: latestValues["ecu_voltage"]
     val throttle = latestValues["throttle"]
     val speedEntries = chartData["speed"] ?: emptyList()
-    val drivingState = healthState.summaryOrNull()?.operatingState
+    val drivingState = healthState.summaryOrNull()?.operatingState ?: OperatingState.UNKNOWN
     val largeText = LocalDensity.current.fontScale > 1.3f
 
     Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -54,33 +68,11 @@ fun OverviewScreen(
                 .verticalScroll(rememberScrollState()).padding(AppSpace.md),
             verticalArrangement = Arrangement.spacedBy(AppSpace.sm),
         ) {
-            InstrumentPanel {
-                Text("DRIVE TELEMETRY", style = AppType.instrumentLabel, color = Primary)
-                InstrumentPair(largeText,
-                    first = { itemModifier ->
-                        Column(itemModifier, verticalArrangement = Arrangement.spacedBy(AppSpace.xs)) {
-                            Text("Overview", style = MaterialTheme.typography.titleMedium)
-                            if (drivingState != null) DrivingStateChip(drivingState)
-                            else Text("Waiting for health data", style = MaterialTheme.typography.bodySmall, color = SubText)
-                        }
-                    },
-                    second = { itemModifier ->
-                        Column(itemModifier, verticalArrangement = Arrangement.spacedBy(AppSpace.xxs)) {
-                            Text("BATTERY", style = AppType.instrumentLabel, color = SubText)
-                            Text(battery?.let { "%.1f V".format(it) } ?: "—",
-                                style = AppType.reading, color = batteryColor(battery))
-                            Text(if (battery == null) "Awaiting data" else "System voltage",
-                                style = MaterialTheme.typography.labelSmall, color = SubText)
-                        }
-                    },
-                )
-            }
+            ConnectionPanel(adapterName, demo, rates, ecuResponseMs, battery, drivingState)
 
             InstrumentPair(largeText,
-                first = { InstrumentCard("ENGINE SPEED", rpm, "rpm", 0f, 8000f,
-                    EngineSignal, "0–8,000 rpm scale", it) },
-                second = { InstrumentCard("ROAD SPEED", speed, "km/h", 0f, 240f,
-                    Primary, "OBD vehicle speed", it) },
+                first = { SpeedGauge("ENGINE SPEED", rpm, "rpm", 8000, EngineSignal, it) },
+                second = { SpeedGauge("ROAD SPEED", speed, "km/h", 240, Primary, it) },
             )
             InstrumentPair(largeText,
                 first = { InstrumentCard("COOLANT", coolant, "°C", -40f, 150f,
@@ -89,24 +81,7 @@ fun OverviewScreen(
                     PrimaryVar, "Oil temperature", it) },
             )
 
-            InstrumentPanel {
-                SectionHeading("G-force dynamics", "Chassis accelerometer · 1 g outer ring")
-                GForceIndicator(
-                    lateralG = gForce.first, longitudinalG = gForce.second,
-                    onResetPeaks = onResetPeaks,
-                    modifier = Modifier.widthIn(max = 320.dp).fillMaxWidth().height(220.dp)
-                        .align(Alignment.CenterHorizontally),
-                )
-                MotionReading("LATERAL", gForce.first)
-                MotionReading("LONGITUDINAL", gForce.second)
-                Text("Directional peaks", style = MaterialTheme.typography.labelSmall, color = SubText)
-                Text("Left %.2f g · Right %.2f g\nForward %.2f g · Braking %.2f g".format(
-                    peakGForce.left, peakGForce.right, peakGForce.forward, peakGForce.backward),
-                    style = MaterialTheme.typography.bodySmall, color = SubText)
-                TextButton(onClick = onResetPeaks, modifier = Modifier.align(Alignment.End)) {
-                    Text("Reset G-force peaks")
-                }
-            }
+            GForceCard(gForce, peakGForce, onResetPeaks)
 
             if (throttle != null || speedEntries.size >= 3) {
                 InstrumentPanel {
@@ -117,6 +92,105 @@ fun OverviewScreen(
                         SpeedSparkline(speedEntries.takeLast(60), Modifier.fillMaxWidth().height(48.dp))
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConnectionPanel(adapterName: String?, demo: Boolean, rates: Map<String, Float>,
+    ecuResponseMs: Long?, battery: Float?, drivingState: OperatingState) {
+    val receiving = rates.any { (id, rate) -> id != "obd_voltage" && rate > 0f }
+    val status = when {
+        demo -> "Demo"
+        receiving -> "ECU ready"
+        adapterName != null -> "Awaiting ECU"
+        else -> "Offline"
+    }
+    InstrumentPanel {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("ECU LINK", Modifier.weight(1f), style = AppType.instrumentLabel, color = PrimaryVar)
+            Surface(shape = RoundedCornerShape(50), color = SurfaceVar) {
+                Row(Modifier.padding(horizontal = AppSpace.xs, vertical = AppSpace.xxs),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(AppSpace.xxs)) {
+                    Spacer(Modifier.size(6.dp).background(if (receiving && !demo) Success else SubText, RoundedCornerShape(50)))
+                    Text(status, style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        }
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val stacked = maxWidth < 240.dp * LocalDensity.current.fontScale
+            val adapter = @Composable {
+                Column {
+                    Text(if (demo) "Simulated adapter" else adapterName ?: "OBD adapter",
+                        style = MaterialTheme.typography.titleMedium)
+                    if (!demo && adapterName != null) Text("Bluetooth · ELM327", style = MaterialTheme.typography.bodySmall, color = SubText)
+                }
+            }
+            if (stacked) {
+                Column(verticalArrangement = Arrangement.spacedBy(AppSpace.xxs)) {
+                    adapter()
+                    DrivingStateChip(drivingState)
+                }
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(AppSpace.xs)) {
+                    Box(Modifier.weight(1.2f)) { adapter() }
+                    Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { DrivingStateChip(drivingState) }
+                }
+            }
+        }
+        HorizontalDivider(color = Border)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(AppSpace.xs)) {
+            LinkReading("READ RATE", "%.1f Hz".format(rates.values.sum()), Modifier.weight(1f), Alignment.Start)
+            if (!demo) LinkReading("LAST RESPONSE", ecuResponseMs?.let { "$it ms" } ?: "—",
+                Modifier.weight(1f), Alignment.CenterHorizontally)
+            LinkReading("BATTERY", battery?.let { "%.1f V".format(it) } ?: "—", Modifier.weight(1f), Alignment.End)
+        }
+    }
+}
+
+@Composable
+private fun LinkReading(label: String, value: String, modifier: Modifier, alignment: Alignment.Horizontal) {
+    Column(modifier, horizontalAlignment = alignment) {
+        Text(label, style = AppType.instrumentLabel, color = SubText)
+        Text(value, style = MaterialTheme.typography.titleMedium.merge(AppType.numeric))
+    }
+}
+
+@Composable
+private fun GForceCard(gForce: Pair<Float, Float>, peaks: PeakGForce, onResetPeaks: () -> Unit) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    // A braking vehicle pitches the occupant forward. The stored signal measures vehicle acceleration.
+    val feltLongitudinalG = -gForce.second
+    InstrumentPanel {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) {
+                SectionHeading("G-force dynamics", "1 g outer ring")
+            }
+            IconButton(onClick = { expanded = !expanded }) {
+                Icon(
+                    if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = if (expanded) "Hide directional peaks" else "Show directional peaks",
+                )
+            }
+        }
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(AppSpace.sm),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            GForceIndicator(gForce.first, feltLongitudinalG, onResetPeaks, Modifier.size(80.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(AppSpace.xxs)) {
+                MotionReading("LATERAL", gForce.first)
+                MotionReading("LONGITUDINAL", feltLongitudinalG)
+            }
+        }
+        if (expanded) {
+            Text("Directional peaks", style = MaterialTheme.typography.labelSmall, color = SubText)
+            Text("Left %.2f g · Right %.2f g\nBraking %.2f g · Acceleration %.2f g".format(
+                peaks.left, peaks.right, peaks.backward, peaks.forward),
+                style = MaterialTheme.typography.bodySmall, color = SubText)
+            TextButton(onClick = onResetPeaks, modifier = Modifier.align(Alignment.End)) {
+                Text("Reset G-force peaks")
             }
         }
     }
@@ -145,6 +219,54 @@ private fun InstrumentPair(
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(AppSpace.xs)) {
             first(Modifier.weight(1f))
             second(Modifier.weight(1f))
+        }
+    }
+}
+
+@Composable
+private fun SpeedGauge(
+    label: String, value: Float?, unit: String, max: Int, accent: Color, modifier: Modifier,
+) {
+    InstrumentPanel(modifier.semantics(mergeDescendants = true) {}) {
+        Text(label, style = AppType.instrumentLabel, color = SubText)
+        Column(
+            Modifier.align(Alignment.CenterHorizontally).widthIn(max = 200.dp).fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Canvas(Modifier.fillMaxWidth().aspectRatio(2f)) {
+                val inset = 4.dp.toPx()
+                val pivot = Offset(center.x, size.height - inset)
+                val radius = pivot.y - inset
+                val track = Stroke(width = 4.dp.toPx(), cap = StrokeCap.Round)
+                val topLeft = Offset(pivot.x - radius, pivot.y - radius)
+                val diameter = Size(radius * 2f, radius * 2f)
+                drawArc(Border, 180f, 180f, false, topLeft, diameter, style = track)
+                for (tick in 0..16) {
+                    rotate(180f * tick / 16f, pivot) {
+                        val inner = if (tick % 2 == 0) 0.75f else 0.84f
+                        drawLine(SubText, pivot - Offset(radius * 0.90f, 0f),
+                            pivot - Offset(radius * inner, 0f), 1.dp.toPx())
+                    }
+                }
+                if (value != null) {
+                    val sweep = 180f * (value / max).coerceIn(0f, 1f)
+                    drawArc(accent, 180f, sweep, false, topLeft, diameter, style = track)
+                    rotate(sweep, pivot) {
+                        drawLine(accent, pivot, pivot - Offset(radius * 0.88f, 0f),
+                            3.dp.toPx(), StrokeCap.Round)
+                    }
+                    drawCircle(accent, inset, pivot)
+                }
+            }
+            Row(Modifier.fillMaxWidth().clearAndSetSemantics {}, horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("0", style = MaterialTheme.typography.labelSmall, color = SubText)
+                Text(max.toString(), style = MaterialTheme.typography.labelSmall, color = SubText)
+            }
+            Text(value?.let { "%.0f".format(it) } ?: "—", style = AppType.instrumentReading, color = OnSurface)
+            Text(unit, style = MaterialTheme.typography.labelSmall, color = accent)
+            if (value == null) {
+                Text("Awaiting data", style = MaterialTheme.typography.labelSmall, color = SubText)
+            }
         }
     }
 }
@@ -270,18 +392,11 @@ private fun batteryColor(v: Float?): Color = when {
 
 @Composable
 private fun DrivingStateChip(state: OperatingState, modifier: Modifier = Modifier) {
-    val (bgColor, textColor) = when (state) {
-        OperatingState.COLD_START    -> EngineSignal.copy(alpha = 0.15f) to EngineSignal
-        OperatingState.WARM_IDLE     -> Border                                to SubText
-        OperatingState.CRUISE        -> Success.copy(alpha = 0.15f) to Success
-        OperatingState.ACCELERATION  -> Caution.copy(alpha = 0.15f) to Caution
-        OperatingState.DECELERATION  -> Warning.copy(alpha = 0.15f) to Warning
-        OperatingState.EV_DRIVE      -> ElectricSignal.copy(alpha = 0.15f) to ElectricSignal
-        OperatingState.UNKNOWN       -> Border                                to SubText
-    }
+    val textColor = state.displayColor
     Box(
         modifier = modifier
-            .background(bgColor, RoundedCornerShape(16.dp))
+            .semantics { contentDescription = "Driving state: ${state.label}" }
+            .background(textColor.copy(alpha = 0.15f), RoundedCornerShape(16.dp))
             .padding(horizontal = 12.dp, vertical = 6.dp),
     ) {
         Text(state.label, style = MaterialTheme.typography.labelMedium, color = textColor)
@@ -320,7 +435,7 @@ private fun GForceIndicator(
         }.combinedClickable(onClick = {}, onLongClickLabel = "Reset G-force peaks", onLongClick = onResetPeaks),
         contentAlignment = Alignment.Center,
     ) {
-        Canvas(modifier = Modifier.size(176.dp)) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
             val s  = minOf(size.width, size.height)
             val cx = size.width  / 2f
             val cy = size.height / 2f
