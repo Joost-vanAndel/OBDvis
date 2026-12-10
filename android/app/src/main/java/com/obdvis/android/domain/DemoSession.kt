@@ -32,7 +32,7 @@ class DemoSession(
     private val random = Random(seed = 42)
     // Mutable so clearDtcs() takes effect immediately
     private val currentDtcs = simulatedDtcs.toMutableList()
-    private val startMs = System.currentTimeMillis()
+    private val startNs = System.nanoTime()
     @Volatile private var currentSpeedKmh = 0f
     @Volatile private var currentRpm = 850f
 
@@ -44,7 +44,7 @@ class DemoSession(
     }
 
     override suspend fun pollSnapshot(): Map<String, Float> {
-        val elapsed = (System.currentTimeMillis() - startMs) / 1000f
+        val elapsed = (System.nanoTime() - startNs) / 1_000_000_000f
         return simulate(elapsed, currentSpeedKmh, currentRpm)
     }
 
@@ -57,7 +57,7 @@ class DemoSession(
                 continue
             }
 
-            val elapsed = (System.currentTimeMillis() - startMs) / 1000f
+            val elapsed = (System.nanoTime() - startNs) / 1_000_000_000f
             val values = simulate(elapsed, currentSpeedKmh, currentRpm)
             currentSpeedKmh = values["speed"] ?: currentSpeedKmh
             currentRpm      = values["rpm"]   ?: currentRpm

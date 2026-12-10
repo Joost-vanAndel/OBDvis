@@ -9,6 +9,9 @@ linear acceleration sensor values needed for the in-app experience. This data is
 on the device for dashboards, health checks, charts, Android Auto templates, notifications,
 and post-drive summaries.
 
+OBDvis stores each received PID value and its elapsed time in a local drive recording.
+Deleting the saved drive in Drive History also removes its recorded measurements.
+
 After an adapter acknowledges a DTC clear, OBDvis stores the time and the previously
 reported stored and pending codes on the device, grouped by the adapter's Bluetooth
 address. Saved drive summaries include clears acknowledged during that drive. Demo clears

@@ -32,6 +32,7 @@ import com.obdvis.android.domain.health.AggregatedFinding
 import com.obdvis.android.domain.health.DtcInfo
 import com.obdvis.android.domain.health.FindingSeverity
 import com.obdvis.android.domain.health.OperatingState
+import com.obdvis.android.domain.health.SavedDrive
 import com.obdvis.android.domain.health.PostDriveData
 import com.obdvis.android.ui.theme.*
 import java.util.concurrent.TimeUnit
@@ -39,8 +40,7 @@ import kotlin.math.roundToInt
 
 @Composable
 fun PostDriveScreen(
-    data: PostDriveData,
-    csvContent: String,
+    drive: SavedDrive,
     onDismiss: () -> Unit,
     onSearchDtc: (String) -> Unit,
     title: String = "Drive Summary",
@@ -48,7 +48,8 @@ fun PostDriveScreen(
     modifier: Modifier = Modifier,
 ) {
     BackHandler(onBack = onDismiss)
-    val exportCsv = rememberCsvExportAction { csvContent }
+    val data = drive.summary
+    val exportCsv = rememberCsvExportAction(drive::writeCsv)
     var showDeleteConfirmation by remember { mutableStateOf(false) }
 
     OBDvisTheme {
@@ -60,7 +61,7 @@ fun PostDriveScreen(
             AppHeader(title, onBack = onDismiss) {
                 TextButton(
                     onClick = { exportCsv("obd_drive_${data.sessionStartMs}.csv") },
-                    enabled = csvContent.lineSequence().drop(1).any { it.isNotBlank() },
+                    enabled = drive.hasSamples,
                     contentPadding = PaddingValues(horizontal = 8.dp),
                 ) {
                     Icon(

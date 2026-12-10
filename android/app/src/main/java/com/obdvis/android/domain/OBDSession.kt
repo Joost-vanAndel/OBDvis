@@ -60,7 +60,7 @@ class OBDSession(
         supportedPids = allSupported   // expose for pollSnapshot()
         val supportedIds = allSupported.map { it.id }.toSet()
 
-        val sessionStartMs = System.currentTimeMillis()
+        val sessionStartNs = System.nanoTime()
         var lastVoltagePollMs = 0L
         var consecutiveFailures = 0
 
@@ -74,19 +74,19 @@ class OBDSession(
             if (voltageAge > VOLTAGE_POLL_INTERVAL_MS) {
                 lastVoltagePollMs = System.currentTimeMillis()
                 if (!currentCoroutineContext().isActive) break
-                try {
+                val sample = try {
                     val readStart = System.currentTimeMillis()
                     val (response, elapsed) = mutex.withLock {
                         val r = sender.send("ATRV\r", timeoutMs = 600)
-                        val e = (System.currentTimeMillis() - sessionStartMs) / 1000f
+                        val e = (System.nanoTime() - sessionStartNs) / 1_000_000_000f
                         r to e
                     }
                     consecutiveFailures = 0
                     val latency = System.currentTimeMillis() - readStart
                     val voltage = parseAtrvVoltage(response)
-                    if (voltage != null) {
-                        emit(SensorSample(pidId = "obd_voltage", elapsedSeconds = elapsed, value = voltage,
-                            timestampMs = System.currentTimeMillis(), latencyMs = latency))
+                    voltage?.let {
+                        SensorSample(pidId = "obd_voltage", elapsedSeconds = elapsed, value = it,
+                            timestampMs = System.currentTimeMillis(), latencyMs = latency)
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -95,7 +95,9 @@ class OBDSession(
                         stream.close()
                         throw IOException("ELM327 unresponsive: $MAX_CONSECUTIVE_FAILURES consecutive command failures")
                     }
+                    null
                 }
+                if (sample != null) emit(sample)
                 continue
             }
 
@@ -103,23 +105,23 @@ class OBDSession(
 
             val pid = scheduler.nextPid(pids, weightFn())
             if (pid == null) { delay(200); continue }
-            try {
+            val sample = try {
                 val readStart = System.currentTimeMillis()
                 val (response, elapsed) = mutex.withLock {
                     val r = sender.send("01${pid.hex}\r", timeoutMs = 600)
-                    val e = (System.currentTimeMillis() - sessionStartMs) / 1000f
+                    val e = (System.nanoTime() - sessionStartNs) / 1_000_000_000f
                     r to e
                 }
                 consecutiveFailures = 0
                 val latency = System.currentTimeMillis() - readStart
                 val value = parser.parse(pid, response) ?: continue
-                emit(SensorSample(
+                SensorSample(
                     pidId = pid.id,
                     elapsedSeconds = elapsed,
                     value = value,
                     timestampMs = System.currentTimeMillis(),
                     latencyMs = latency,
-                ))
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -127,7 +129,9 @@ class OBDSession(
                     stream.close()
                     throw IOException("ELM327 unresponsive: $MAX_CONSECUTIVE_FAILURES consecutive command failures")
                 }
+                continue
             }
+            emit(sample)
         }
     }
 

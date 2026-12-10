@@ -3,9 +3,15 @@ package com.obdvis.android.ui.components
 import android.content.Context
 import android.graphics.Matrix
 import android.view.MotionEvent
-import androidx.compose.runtime.Composable
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.viewinterop.AndroidView
 import com.github.mikephil.charting.charts.LineChart
 import com.github.mikephil.charting.components.XAxis
@@ -14,11 +20,14 @@ import com.github.mikephil.charting.data.LineData
 import com.github.mikephil.charting.data.LineDataSet
 import com.github.mikephil.charting.formatter.ValueFormatter
 import com.github.mikephil.charting.interfaces.datasets.ILineDataSet
+import com.obdvis.android.data.history.DriveSampleLog
 import com.obdvis.android.domain.PidRegistry
 import com.obdvis.android.domain.model.PidDefinition
 import com.obdvis.android.ui.theme.Background
 import com.obdvis.android.ui.theme.Border
 import com.obdvis.android.ui.theme.SubText
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Composable
 fun LiveLineChart(
@@ -26,76 +35,151 @@ fun LiveLineChart(
     enabledPids: Set<PidDefinition>,
     normalize: Boolean = false,
     modifier: Modifier = Modifier,
+    recording: DriveSampleLog? = null,
 ) {
-    AndroidView(
-        factory = { context ->
-            LiveChartView(context).apply {
-                isDragDecelerationEnabled = false
-                setBackgroundColor(Background.toArgb())
-                setDrawGridBackground(false)
-                setNoDataText("Waiting for selected sensor data…")
-                setNoDataTextColor(SubText.toArgb())
-                setExtraOffsets(8f, 12f, 12f, 8f)
-                description.isEnabled = false
-                legend.isEnabled = false
-                setTouchEnabled(true)
-                isDragEnabled = true
-                setScaleEnabled(false)
-                setScaleXEnabled(true)
-                setScaleYEnabled(false)
-                setPinchZoom(false)
-                isDoubleTapToZoomEnabled = false
+    val window = remember(recording) { LiveTimeWindow() }
+    var revision by remember(recording) { mutableIntStateOf(0) }
+    var columns by remember { mutableIntStateOf(1) }
+    val latest = chartData.values.maxOfOrNull { it.lastOrNull()?.x ?: 0f } ?: 0f
+    val currentData by rememberUpdatedState(chartData)
+    val bounds = window.bounds(0f, latest)
+    // Keep a disk-backed overview up to a two-minute boundary and draw the live tail
+    // from the three-minute display cache. New samples do not trigger a full-drive scan.
+    val overviewCutoff = if (window.entireDrive) (latest / 120f).toLong() * 120f else 0f
+    val fromDisk = recording != null && when {
+        window.entireDrive -> overviewCutoff > 0f
+        else -> !window.following || bounds.width > 90f
+    }
+    var historical by remember(recording, enabledPids, revision) { mutableStateOf(emptyMap<String, List<Entry>>()) }
+    var loadedCutoff by remember(recording, enabledPids, revision) { mutableFloatStateOf(0f) }
+    LaunchedEffect(recording, fromDisk, enabledPids, revision, columns, overviewCutoff) {
+        if (recording == null || !fromDisk) return@LaunchedEffect
+        val ids = enabledPids.mapTo(mutableSetOf()) { it.id }
+        suspend fun load(left: Float, right: Float) = withContext(Dispatchers.IO) {
+            recording.window(left, right, ids, columns).mapValues { (_, points) ->
+                points.map { Entry(it.seconds, it.value) }
+            }
+        }
+        if (window.entireDrive) {
+            historical = load(0f, overviewCutoff).mapValues { (_, points) -> points.dropLastWhile { it.x >= overviewCutoff } }
+            loadedCutoff = overviewCutoff
+            return@LaunchedEffect
+        }
+        var loadedThrough = -1f
+        snapshotFlow { currentData }.collect { recent ->
+            val end = recent.values.maxOfOrNull { it.lastOrNull()?.x ?: 0f } ?: 0f
+            val visible = window.bounds(0f, end)
+            val right = visible.left + visible.width
+            // A pinned interval that is entirely in the past only needs one disk read.
+            if (loadedThrough <= right || window.following) {
+                historical = load(visible.left, right)
+                loadedThrough = end
+            }
+        }
+    }
 
-                xAxis.apply {
-                    position = XAxis.XAxisPosition.BOTTOM
-                    textSize = 12f
-                    textColor = SubText.toArgb()
-                    gridColor = Border.toArgb()
-                    axisLineColor = Border.toArgb()
-                    granularity = 1f
-                    setDrawAxisLine(true)
-                    setDrawGridLines(true)
-                    valueFormatter = object : ValueFormatter() {
-                        override fun getFormattedValue(value: Float): String {
-                            val totalSec = value.toInt()
-                            return "%d:%02d".format(totalSec / 60, totalSec % 60)
+    val displayed = when {
+        !fromDisk -> chartData
+        !window.entireDrive -> historical
+        else -> remember(historical, chartData, loadedCutoff, enabledPids) {
+            enabledPids.associate { pid ->
+                val tail = chartData[pid.id].orEmpty().filter { it.x >= loadedCutoff }
+                pid.id to (historical[pid.id].orEmpty() + tail)
+            }
+        }
+    }
+
+    Column(modifier) {
+        Row {
+            TextButton(onClick = {
+                window.showDrive()
+                revision++
+            }, enabled = recording != null && !window.entireDrive) { Text("Full drive") }
+            TextButton(onClick = {
+                window.reset()
+                revision++
+            }, enabled = !window.following || bounds.width != 90f) { Text("Live") }
+        }
+        AndroidView(
+            factory = { context ->
+                LiveChartView(context).apply {
+                    isDragDecelerationEnabled = false
+                    setBackgroundColor(Background.toArgb())
+                    setDrawGridBackground(false)
+                    setNoDataText("Waiting for selected sensor data…")
+                    setNoDataTextColor(SubText.toArgb())
+                    setExtraOffsets(8f, 12f, 12f, 8f)
+                    description.isEnabled = false
+                    legend.isEnabled = false
+                    setTouchEnabled(true)
+                    isDragEnabled = true
+                    setScaleEnabled(false)
+                    setScaleXEnabled(true)
+                    setScaleYEnabled(false)
+                    setPinchZoom(false)
+                    isDoubleTapToZoomEnabled = false
+
+                    xAxis.apply {
+                        position = XAxis.XAxisPosition.BOTTOM
+                        textSize = 12f
+                        textColor = SubText.toArgb()
+                        gridColor = Border.toArgb()
+                        axisLineColor = Border.toArgb()
+                        granularity = 1f
+                        setDrawAxisLine(true)
+                        setDrawGridLines(true)
+                        valueFormatter = object : ValueFormatter() {
+                            override fun getFormattedValue(value: Float): String {
+                                val totalSec = value.toInt()
+                                return "%d:%02d".format(totalSec / 60, totalSec % 60)
+                            }
                         }
                     }
-                }
 
-                axisLeft.apply {
-                    textSize = 12f
-                    textColor = SubText.toArgb()
-                    gridColor = Border.toArgb()
-                    axisLineColor = Border.toArgb()
-                    setDrawAxisLine(true)
-                    setDrawGridLines(true)
-                }
+                    axisLeft.apply {
+                        textSize = 12f
+                        textColor = SubText.toArgb()
+                        gridColor = Border.toArgb()
+                        axisLineColor = Border.toArgb()
+                        setDrawAxisLine(true)
+                        setDrawGridLines(true)
+                    }
 
-                axisRight.isEnabled = false
-            }
-        },
-        update = { chart -> chart.bind(chartData, enabledPids, normalize) },
-        modifier = modifier,
-    )
+                    axisRight.isEnabled = false
+                }
+            },
+            update = { chart ->
+                chart.onGestureEnd = { left, right, end, initialLeft, initialRight ->
+                    window.release(left, right, end, initialLeft, initialRight)
+                    revision++
+                }
+                chart.bind(displayed, enabledPids, normalize, bounds)
+            },
+            modifier = Modifier.fillMaxWidth().weight(1f).onSizeChanged { columns = it.width.coerceAtLeast(1) },
+        )
+    }
 }
 
 private class LiveChartView(context: Context) : LineChart(context) {
-    private val window = LiveTimeWindow()
+    var onGestureEnd: (Float, Float, Float, Float, Float) -> Unit = { _, _, _, _, _ -> }
     private var touching = false
     private var gestureLeft = 0f
     private var gestureRight = 0f
-    private var retained = emptyMap<String, List<Entry>>()
     private var samples = emptyMap<String, List<Entry>>()
     private var selected = emptySet<PidDefinition>()
     private var normalized = false
+    private var bounds = ChartBounds(0f, 90f, 0f, 90f)
 
-    fun bind(values: Map<String, List<Entry>>, pids: Set<PidDefinition>, normalize: Boolean) {
-        if (samples === values && selected == pids && normalized == normalize && data != null) return
+    fun bind(values: Map<String, List<Entry>>, pids: Set<PidDefinition>, normalize: Boolean, viewport: ChartBounds) {
+        if (samples === values && selected == pids && normalized == normalize && bounds == viewport) return
+        val dataChanged = samples !== values || selected != pids || normalized != normalize
         samples = values
         selected = pids
         normalized = normalize
-        if (!touching) render()
+        bounds = viewport
+        if (!touching) {
+            if (dataChanged || data == null) render() else applyViewport()
+        }
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
@@ -104,19 +188,12 @@ private class LiveChartView(context: Context) : LineChart(context) {
             touching = true
             gestureLeft = lowestVisibleX
             gestureRight = highestVisibleX
-            if (retained.isEmpty()) retained = samples
         }
         val handled = super.dispatchTouchEvent(event)
         if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
             touching = false
-            window.release(lowestVisibleX, highestVisibleX, xAxis.axisMaximum, gestureLeft, gestureRight)
-            if (window.following) {
-                retained = emptyMap()
-            } else if (selected.all { pid ->
-                val first = samples[pid.id]?.firstOrNull()?.x
-                first == null || first <= lowestVisibleX
-            }) {
-                retained = samples
+            if (lowestVisibleX != gestureLeft || highestVisibleX != gestureRight) {
+                onGestureEnd(lowestVisibleX, highestVisibleX, xAxis.axisMaximum, gestureLeft, gestureRight)
             }
             render()
         }
@@ -134,41 +211,36 @@ private class LiveChartView(context: Context) : LineChart(context) {
         val sets = mutableListOf<ILineDataSet>()
         for (pid in PidRegistry.all) {
             if (pid !in selected) continue
-            val current = samples[pid.id].orEmpty()
-            val pinned = retained[pid.id].orEmpty()
-            // Keep the inspected samples after they age out. Separate disjoint segments
-            // so the renderer never draws a line through an unobserved interval.
-            val segments = when {
-                current.isEmpty() -> listOf(pinned)
-                pinned.isEmpty() || pinned.first().x >= current.first().x -> listOf(current)
-                pinned.last().x < current.first().x -> listOf(pinned, current)
-                else -> listOf(pinned.takeWhile { it.x < current.first().x } + current)
-            }
-            for (segment in segments) {
-                if (segment.isEmpty()) continue
-                val points = if (normalized) segment.map { Entry(it.x, (it.y - pid.min) / (pid.max - pid.min) * 100f) } else segment
-                sets += LineDataSet(points, pid.name).apply {
-                    color = pid.color.toArgb()
-                    setDrawCircles(false)
-                    setDrawValues(false)
-                    lineWidth = 2f
-                    highLightColor = pid.color.copy(alpha = 0.5f).toArgb()
-                }
+            val segment = samples[pid.id].orEmpty()
+            if (segment.isEmpty()) continue
+            val points = if (normalized) segment.map { Entry(it.x, (it.y - pid.min) / (pid.max - pid.min) * 100f) } else segment
+            sets += LineDataSet(points, pid.name).apply {
+                color = pid.color.toArgb()
+                setDrawCircles(points.size == 1)
+                setCircleColor(pid.color.toArgb())
+                setDrawValues(false)
+                lineWidth = 2f
+                highLightColor = pid.color.copy(alpha = 0.5f).toArgb()
             }
         }
         if (sets.isEmpty()) {
             setNoDataText(if (selected.isEmpty()) "Choose sensors to start plotting" else "Waiting for selected sensor data…")
             clear()
-            retained = emptyMap()
-            window.reset()
             return
         }
-        val lines = LineData(sets)
-        val latest = samples.values.maxOfOrNull { it.lastOrNull()?.x ?: 0f } ?: lines.xMax
-        val bounds = window.bounds(lines.xMin, latest)
         xAxis.axisMinimum = bounds.minimum
         xAxis.axisMaximum = bounds.maximum
-        data = lines
+        data = LineData(sets)
+        applyViewport()
+    }
+
+    private fun applyViewport() {
+        if (data == null) return
+        if (xAxis.axisMaximum != bounds.maximum || xAxis.axisMinimum != bounds.minimum) {
+            xAxis.axisMinimum = bounds.minimum
+            xAxis.axisMaximum = bounds.maximum
+            notifyDataSetChanged()
+        }
         if (viewPortHandler.contentWidth() > 0f) {
             val scale = (bounds.maximum - bounds.minimum) / bounds.width
             val offset = (bounds.left - bounds.minimum) / bounds.width * viewPortHandler.contentWidth()

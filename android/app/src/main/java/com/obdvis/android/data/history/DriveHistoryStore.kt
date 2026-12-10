@@ -25,12 +25,18 @@ import java.util.zip.GZIPOutputStream
 /**
  * Small file-backed repository for completed drives.
  *
- * Each drive is an independent, compressed record. This keeps individual deletion cheap and
- * avoids rewriting all history whenever a drive is saved.
+ * Each drive has a compressed summary and an optional append-only measurement file.
  */
 class DriveHistoryStore(
     private val directory: File,
 ) {
+    fun sampleLog(id: Long) = DriveSampleLog(File(directory, "$id.samples"))
+
+    fun startRecording(id: Long, pidIds: List<String>): DriveSampleLog.Writer {
+        ensureDirectory()
+        return sampleLog(id).createWriter(pidIds)
+    }
+
     @Synchronized
     fun load(): List<SavedDrive> =
         historyFiles()
@@ -39,6 +45,11 @@ class DriveHistoryStore(
 
     @Synchronized
     fun save(drive: SavedDrive): List<SavedDrive> {
+        writeCompleted(drive)
+        return load()
+    }
+
+    private fun writeCompleted(drive: SavedDrive) {
         ensureDirectory()
         val target = fileFor(drive.id)
         val temporary = File(directory, "${target.name}.tmp")
@@ -54,8 +65,6 @@ class DriveHistoryStore(
         } finally {
             if (temporary.exists()) temporary.delete()
         }
-
-        return load()
     }
 
     /**
@@ -93,19 +102,30 @@ class DriveHistoryStore(
      */
     @Synchronized
     fun recoverCheckpoint(): SavedDrive? {
+        // A process can end between the first reading and the first summary checkpoint.
         val checkpoint = checkpointCandidates()
-            .mapNotNull { file -> runCatching { file to read(file) }.getOrNull() }
-            .maxByOrNull { (_, drive) -> drive.summary.sessionEndMs }
-            ?: return null
-        val drive = checkpoint.second
+            .mapNotNull { file -> runCatching { read(file) }.getOrNull() }
+            .maxByOrNull { it.summary.sessionEndMs }
+        var recovered: SavedDrive? = null
+        directory.listFiles { file -> file.extension == "samples" }?.sortedBy { it.lastModified() }?.forEach { file ->
+            val id = file.nameWithoutExtension.toLongOrNull() ?: return@forEach
+            if (id != checkpoint?.id && !fileFor(id).exists()) {
+                if (!sampleLog(id).hasCompleteRecord()) return@forEach
+                val summary = PostDriveData(id, maxOf(id, file.lastModified()), emptyList(), 0)
+                writeCompleted(SavedDrive(summary, ""))
+                recovered = read(fileFor(id))
+            }
+        }
+        val drive = checkpoint ?: return recovered
         val completedFile = fileFor(drive.id)
 
         if (completedFile.exists()) {
             clearCheckpointFiles()
-            return null
+            return recovered
         }
 
-        save(drive)
+        val end = maxOf(drive.summary.sessionEndMs, drive.samples?.file?.lastModified() ?: 0L)
+        writeCompleted(drive.copy(summary = drive.summary.copy(sessionEndMs = end)))
         clearCheckpointFiles()
         return read(completedFile)
     }
@@ -121,6 +141,8 @@ class DriveHistoryStore(
     @Synchronized
     fun delete(id: Long): List<SavedDrive> {
         val target = fileFor(id)
+        val samples = sampleLog(id).file
+        if (samples.exists() && !samples.delete()) throw IOException("Unable to delete drive recording $id")
         if (target.exists() && !target.delete()) {
             throw IOException("Unable to delete saved drive $id")
         }
@@ -133,7 +155,8 @@ class DriveHistoryStore(
                 BufferedInputStream(FileInputStream(file))
             )
         ).use(DriveRecordCodec::read)
-        return drive.copy(fileSizeBytes = file.length())
+        val samples = sampleLog(drive.id).takeIf { it.file.isFile }
+        return drive.copy(samples = samples, fileSizeBytes = file.length() + (samples?.file?.length() ?: 0L))
     }
 
     private fun write(file: File, drive: SavedDrive) {

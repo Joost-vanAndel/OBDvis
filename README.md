@@ -34,7 +34,9 @@ The captures below show the earlier UI.
 - Persistent finding history and a post-drive summary with occurrences, operating-state
   breakdown, and peak values.
 - Overview with prominent speed, an RPM arc, coolant and voltage readings, vehicle state, and G-force.
-- Live OBD-II gauges and charts with selectable PIDs, normalization, and CSV export.
+- Live OBD-II gauges and charts with selectable PIDs and normalization. Use **Full drive**
+  to inspect readings back to the start, or **Live** to follow the latest 90 seconds. CSV
+  export includes every recorded reading, including during long drives.
 - Bluetooth ELM327 connection flow, a built-in demo mode, and read-only Android Auto views
   for key sensors and health findings.
 

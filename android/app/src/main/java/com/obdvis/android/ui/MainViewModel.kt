@@ -23,6 +23,7 @@ import com.obdvis.android.NotificationHelper
 import com.obdvis.android.OBDVisApp
 import com.obdvis.android.domain.health.CodeClear
 import com.obdvis.android.data.history.ClearedCodeHistory
+import com.obdvis.android.data.history.DriveSampleLog
 import com.obdvis.android.data.history.DriveHistoryStore
 import com.obdvis.android.domain.health.DiagnosticSummary
 import com.obdvis.android.domain.health.DiagnosticsInterpreter
@@ -56,7 +57,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.io.IOException
-import java.util.Locale
 import java.util.UUID
 
 enum class ActiveTab { OVERVIEW, LIVE, HEALTH, DTC }
@@ -68,7 +68,6 @@ private const val ENGINE_RUNNING_RPM = 200f
 private const val ENGINE_OFF_RPM = 50f
 private const val ENGINE_OFF_DELAY_MS = 5_000L
 private const val VEHICLE_STOPPED_KPH = 5f
-private const val MIN_SNAPSHOTS_FOR_SUMMARY = 3
 private const val MAX_VEHICLE_STATE_HISTORY = 300
 private const val CONTINUOUS_HEALTH_CHECK_INTERVAL_MS = 1_000L
 private const val PERIODIC_FOREGROUND_HEALTH_CHECK_INTERVAL_MS = 30_000L
@@ -189,6 +188,11 @@ class MainViewModel(
     private val _chartData = MutableStateFlow<Map<String, List<Entry>>>(emptyMap())
     val chartData: StateFlow<Map<String, List<Entry>>> = _chartData.asStateFlow()
 
+    private val _recording = MutableStateFlow<DriveSampleLog?>(null)
+    val recording = _recording.asStateFlow()
+    private var sampleWriter: DriveSampleLog.Writer? = null
+    private var historyLoadJob: Job? = null
+
     private val sampleStore = SampleStore()
     val readRates = kotlinx.coroutines.flow.flow {
         while (true) {
@@ -301,6 +305,7 @@ class MainViewModel(
         return updatedDtcMs
     }
 
+    @Synchronized
     private fun applyHealthCheckResult(summary: DiagnosticSummary) {
         val now = System.currentTimeMillis()
         val updatedRecords = findingStateManager.merge(summary.findings, summary.eligibleFindingIds, now)
@@ -334,6 +339,7 @@ class MainViewModel(
         if (_connectionState.value is ConnectionState.Connecting) return
         disconnect()
 
+        val generation = sessionGeneration
         adapterAddress = info.address
         _clearHistory.value = codeHistoryStore?.load(info.address).orEmpty()
         _connectionState.value = ConnectionState.Connecting
@@ -347,6 +353,7 @@ class MainViewModel(
         sessionJob = viewModelScope.launch(Dispatchers.IO) {
             var btSocket: android.bluetooth.BluetoothSocket? = null
             try {
+                historyLoadJob?.join()
                 btSocket = try {
                     device.createRfcommSocketToServiceRecord(SPP_UUID).also { it.connect() }
                 } catch (_: IOException) {
@@ -354,41 +361,64 @@ class MainViewModel(
                 }
 
                 val socketStream = BluetoothSocketStream(btSocket)
-                stream = socketStream
-                _connectionState.value = ConnectionState.Initializing
-
                 val session = OBDSession(socketStream, ::pidsForActiveTab, ::currentWeightFn, sampleStore)
-                activeSession = session
-                markSessionStart()
-                engineWasRunning = false
-                _peakGForce.value = PeakGForce()
-                drivePeakGForce = null
-                _gForce.value = 0f to 0f
-                _connectionState.value = ConnectionState.Connected(info.name)
-                startDriveCheckpointing()
-                startBackgroundChecks()
-
-                session.readings().collect { sample -> onSample(sample) }
+                synchronized(this@MainViewModel) {
+                    if (generation != sessionGeneration) return@launch
+                    stream = socketStream
+                    activeSession = session
+                    markSessionStart()
+                    engineWasRunning = false
+                    _peakGForce.value = PeakGForce()
+                    drivePeakGForce = null
+                    _gForce.value = 0f to 0f
+                    _connectionState.value = ConnectionState.Connected(info.name)
+                    startDriveCheckpointing()
+                    startBackgroundChecks()
+                }
+                session.readings().collect { sample -> onSample(session, sample) }
 
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _connectionState.value = ConnectionState.Error(friendlyBtError(e.message))
+                synchronized(this@MainViewModel) {
+                    if (generation == sessionGeneration) _connectionState.value = ConnectionState.Error(friendlyBtError(e.message))
+                }
             } finally {
-                activeSession = null
-                btSocket?.close()
-                stream = null
-                if (_connectionState.value is ConnectionState.Connected ||
-                    _connectionState.value is ConnectionState.Initializing
-                ) {
-                    capturePostDriveIfEligible()
-                    _connectionState.value = ConnectionState.Disconnected
+                try {
+                    btSocket?.close()
+                } finally {
+                    finishSession(generation)
                 }
             }
         }
     }
 
-    private fun onSample(sample: SensorSample) {
+    @Synchronized
+    private fun finishSession(generation: Long) {
+        if (generation != sessionGeneration) return
+        stream = null
+        activeSession = null
+        bgHealthJob?.cancel()
+        driveCheckpointJob?.cancel()
+        closeRecording()
+        capturePostDriveIfEligible()
+        if (_connectionState.value !is ConnectionState.Error) _connectionState.value = ConnectionState.Disconnected
+    }
+
+    private fun closeRecording() {
+        sampleWriter?.close()
+        sampleWriter = null
+    }
+
+    @Synchronized
+    private fun onSample(session: Session, sample: SensorSample) {
+        if (activeSession !== session) return
+        driveHistoryStore?.let { store ->
+            val writer = sampleWriter ?: store.startRecording(sessionStartMs, PidRegistry.all.map { it.id })
+                .also { sampleWriter = it }
+            writer.append(sample)
+            if (_recording.value == null) _recording.value = store.sampleLog(sessionStartMs)
+        }
         if (sample.pidId == "rpm") {
             val rpm = sample.value
             if (rpm >= ENGINE_RUNNING_RPM) {
@@ -440,6 +470,7 @@ class MainViewModel(
         if (_connectionState.value is ConnectionState.Connecting) return
         disconnect()
 
+        val generation = sessionGeneration
         isDemoSession = true
         _connectionState.value = ConnectionState.Connected("Demo Mode")
         _latestValues.value = emptyMap()
@@ -457,23 +488,30 @@ class MainViewModel(
 
         sessionJob = viewModelScope.launch(Dispatchers.IO) {
             try {
+                historyLoadJob?.join()
                 val session = DemoSession(simulatedDtcs = listOf("P0300", "P0420"), ::pidsForActiveTab)
-                activeSession = session
-                startDriveCheckpointing()
-                startBackgroundChecks()
-                session.readings().collect { sample -> onSample(sample) }
-            } catch (e: CancellationException) {
-                throw e
-            } finally {
-                activeSession = null
-                if (_connectionState.value is ConnectionState.Connected) {
-                    _connectionState.value = ConnectionState.Disconnected
+                synchronized(this@MainViewModel) {
+                    if (generation != sessionGeneration) return@launch
+                    activeSession = session
+                    startDriveCheckpointing()
+                    startBackgroundChecks()
                 }
+                session.readings().collect { sample -> onSample(session, sample) }
+            } catch (e: IOException) {
+                synchronized(this@MainViewModel) {
+                    if (generation == sessionGeneration) _connectionState.value = ConnectionState.Error(e.message ?: "Recording failed")
+                }
+            } finally {
+                finishSession(generation)
             }
         }
     }
 
+    private var sessionGeneration = 0L
+
+    @Synchronized
     fun disconnect() {
+        sessionGeneration++
         engineOffJob?.cancel()
         engineOffJob = null
         engineWasRunning = false
@@ -487,7 +525,9 @@ class MainViewModel(
         activeSession = null
         stream?.close()
         stream = null
+        closeRecording()
         capturePostDriveIfEligible()
+        _recording.value = null
         sampleStore.clear()
         _dtcResult.value = DtcReadResult()
         _dtcScreenState.value = DtcScreenState.Idle
@@ -542,19 +582,15 @@ class MainViewModel(
     private val _driveEndDetected = MutableStateFlow(false)
     val driveEndDetected: StateFlow<Boolean> = _driveEndDetected.asStateFlow()
 
-    private val _postDriveData = MutableStateFlow<PostDriveData?>(null)
-    val postDriveData: StateFlow<PostDriveData?> = _postDriveData.asStateFlow()
-
-    private val _postDriveCsvContent = MutableStateFlow("")
-    val postDriveCsvContent: StateFlow<String> = _postDriveCsvContent.asStateFlow()
+    private val _postDrive = MutableStateFlow<SavedDrive?>(null)
+    val postDrive = _postDrive.asStateFlow()
 
     private val _driveHistory = MutableStateFlow<List<SavedDrive>>(emptyList())
     val driveHistory: StateFlow<List<SavedDrive>> = _driveHistory.asStateFlow()
     private val driveHistoryMutex = Mutex()
 
     fun dismissPostDrive() {
-        _postDriveData.value = null
-        _postDriveCsvContent.value = ""
+        _postDrive.value = null
     }
 
     fun deleteSavedDrive(id: Long) {
@@ -569,14 +605,12 @@ class MainViewModel(
 
     @Synchronized
     private fun capturePostDriveIfEligible() {
-        if (totalHealthChecks < MIN_SNAPSHOTS_FOR_SUMMARY) return
+        if (_recording.value == null) return
         if (lastCapturedSessionStartMs == sessionStartMs) return
 
         val savedDrive = buildSavedDrive(System.currentTimeMillis())
-        val summary = savedDrive.summary
         lastCapturedSessionStartMs = sessionStartMs
-        _postDriveData.value = summary
-        _postDriveCsvContent.value = savedDrive.csvContent
+        _postDrive.value = savedDrive
 
         val store = driveHistoryStore ?: return
         viewModelScope.launch(Dispatchers.IO) {
@@ -595,6 +629,7 @@ class MainViewModel(
         sessionStartElapsedMs = SystemClock.elapsedRealtime()
     }
 
+    @Synchronized
     private fun buildSavedDrive(endMs: Long): SavedDrive {
         val summary = PostDriveData(
             sessionStartMs = sessionStartMs,
@@ -611,7 +646,7 @@ class MainViewModel(
             averageReadRateHz = sampleStore.averageReadRateHz(SystemClock.elapsedRealtime() - sessionStartElapsedMs),
             clearHistory = _clearHistory.value.filter { it.timeMs in sessionStartMs..endMs },
         )
-        return SavedDrive(summary = summary, csvContent = buildCsvContent())
+        return SavedDrive(summary, csvContent = "", samples = _recording.value)
     }
 
     private fun startDriveCheckpointing() {
@@ -620,7 +655,7 @@ class MainViewModel(
         driveCheckpointJob = viewModelScope.launch {
             while (isActive) {
                 delay(DRIVE_CHECKPOINT_INTERVAL_MS)
-                if (totalHealthChecks < MIN_SNAPSHOTS_FOR_SUMMARY) continue
+                if (_recording.value == null) continue
                 val checkpoint = buildSavedDrive(System.currentTimeMillis())
                 withContext(Dispatchers.IO) {
                     driveHistoryMutex.withLock {
@@ -709,21 +744,6 @@ class MainViewModel(
         _enabledPids.update { if (pid in it) it - pid else it + pid }
     }
 
-    fun buildCsvContent(): String {
-        val sb = StringBuilder("elapsed_s,pid,value\n")
-        val allEntries = mutableListOf<Triple<Float, String, Float>>()
-        for ((pidId, entries) in _chartData.value) {
-            for (entry in entries) {
-                allEntries.add(Triple(entry.x, pidId, entry.y))
-            }
-        }
-        allEntries.sortBy { it.first }
-        for ((elapsed, pid, value) in allEntries) {
-            sb.append(String.format(Locale.US, "%.3f,%s,%.4f\n", elapsed, pid, value))
-        }
-        return sb.toString()
-    }
-
     private val _gForce = MutableStateFlow(0f to 0f)
     val gForce: StateFlow<Pair<Float, Float>> = _gForce.asStateFlow()
 
@@ -745,19 +765,18 @@ class MainViewModel(
         _enabledPids.update { if (enabled) it + pids else it - pids.toSet() }
     }
 
-    fun enableAllPids() = setPidsEnabled(PidRegistry.live, true)
-    fun disableAllPids() = setPidsEnabled(PidRegistry.live, false)
+    fun enableAllPids() = setPidsEnabled(PidRegistry.all, true)
+    fun disableAllPids() = setPidsEnabled(PidRegistry.all, false)
 
     init {
         driveHistoryStore?.let { store ->
-            viewModelScope.launch(Dispatchers.IO) {
+            historyLoadJob = viewModelScope.launch(Dispatchers.IO) {
                 driveHistoryMutex.withLock {
                     val recovered = runCatching { store.recoverCheckpoint() }.getOrNull()
                     _driveHistory.value = store.load()
                     if (recovered != null) {
                         lastCapturedSessionStartMs = recovered.id
-                        _postDriveData.value = recovered.summary
-                        _postDriveCsvContent.value = recovered.csvContent
+                        _postDrive.value = recovered
                     }
                 }
             }

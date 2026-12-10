@@ -37,6 +37,7 @@ fun DashboardScreen(viewModel: MainViewModel) {
     val connectionState by viewModel.connectionState.collectAsState()
     val enabledPids by viewModel.enabledPids.collectAsState()
     val latestValues by viewModel.latestValues.collectAsState()
+    val recording by viewModel.recording.collectAsState()
     val chartData by viewModel.chartData.collectAsState()
     val normalizeChart by viewModel.normalizeChart.collectAsState()
     val healthState by viewModel.healthState.collectAsState()
@@ -76,7 +77,7 @@ fun DashboardScreen(viewModel: MainViewModel) {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         onDispose { window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
     }
-    val exportCsv = rememberCsvExportAction(viewModel::buildCsvContent)
+    val exportCsv = rememberCsvExportAction { output -> requireNotNull(recording).writeCsv(output) }
 
     if (showSettings) {
         SettingsScreen(viewModel = viewModel, onBack = { showSettings = false })
@@ -101,7 +102,7 @@ fun DashboardScreen(viewModel: MainViewModel) {
                     onAbout = { showAbout = true }, onSettings = { showSettings = true },
                     onEndDrive = viewModel::disconnect,
                     onExportCsv = { exportCsv("obd_session.csv") },
-                    canExportCsv = chartData.isNotEmpty(),
+                    canExportCsv = recording != null,
                 )
                 HorizontalDivider(color = Border)
             }
@@ -159,7 +160,7 @@ fun DashboardScreen(viewModel: MainViewModel) {
                 }
             } else {
                 SensorSidebar(
-                    pids = PidRegistry.live,
+                    pids = PidRegistry.all,
                     enabledPids = enabledPids,
                     latestValues = latestValues,
                     rates = viewModel.readRates.collectAsState(initial = emptyMap()).value,
@@ -169,7 +170,7 @@ fun DashboardScreen(viewModel: MainViewModel) {
                     onToggleNormalize = viewModel::toggleNormalizeChart,
                     modifier = Modifier.fillMaxWidth().weight(1f),
                 ) { chartModifier ->
-                    LiveLineChart(chartData, enabledPids, normalizeChart, chartModifier.padding(8.dp))
+                    LiveLineChart(chartData, enabledPids, normalizeChart, chartModifier.padding(8.dp), recording)
                 }
             }
             HorizontalDivider(color = Border)

@@ -95,7 +95,7 @@ State is shared via `SharedAutoState` (owned by `OBDVisApp`). `MainViewModel` pu
 All supported sensors live in `PidRegistry.kt`. Each `PidDefinition` has:
 `id`, `hex`, `name`, `unit`, `min`, `max`, `color`, `formula: (ByteArray) -> Float`, `displayInLive: Boolean`
 
-`displayInLive = false` hides a PID from the Live tab chart/sidebar (currently `monitor_readiness`).
+All PIDs are selectable in Live. `displayInLive = false` keeps a PID out of the default selection (currently the packed `monitor_readiness` value).
 
 62 PIDs total:
 `fuel_sys_status`, `rpm`, `speed`, `coolant`, `load`, `throttle`, `intake_temp`, `maf`, `manifold`,
@@ -200,8 +200,8 @@ Background path also calls `maybeNotify(newlyActiveFindings)` — posts a notifi
 ## Post-drive summary
 
 `PostDriveScreen` appears when a drive ends and a summary is captured — triggered either by:
-- **"End Drive" button** (repurposed disconnect button in `DashboardScreen`): calls `disconnect()` → `capturePostDriveIfEligible()` → sets `postDriveData` directly. Button tint changes to amber when engine-off is detected, to prompt the user.
-- **BT drop** (finally block in session coroutine): same capture, guarded by `MIN_SNAPSHOTS_FOR_SUMMARY = 3`
+- **"End Drive" button** (repurposed disconnect button in `DashboardScreen`): calls `disconnect()` → `capturePostDriveIfEligible()` → publishes the completed `SavedDrive` via `postDrive`. Button tint changes to amber when engine-off is detected, to prompt the user.
+- **BT drop** (finally block in session coroutine): same capture for drives with recorded samples, including short drives
 
 **Engine-off detection** (`_driveEndDetected: StateFlow<Boolean>`): RPM first exceeds 200 RPM (sets `engineWasRunning = true`), then stays below 50 RPM for 5 s with speed < `VEHICLE_STOPPED_KPH` (5 kph) → sets `_driveEndDetected = true` (highlights the End Drive button). RPM coming back above threshold resets the flag. Hybrid-aware: timer is cancelled if a speed sample shows the car moving while RPM is zero.
 
@@ -211,7 +211,7 @@ Background path also calls `maybeNotify(newlyActiveFindings)` — posts a notifi
 - `aggregatedFindings: List<AggregatedFinding>` — computed from `findingRecords`; uses `peakSeverity`, ranked by severity then `occurrenceCount`; `AggregatedFinding` carries `occurrences` and `totalSnapshots`
 - `peakRpm`, `peakSpeedKph`, `peakCoolantTempC`, `peakGForce` — tracked in `MainViewModel` directly from `onSample()` / G-force events
 
-Once `postDriveData != null`, `PostDriveScreen` takes precedence over all other screens. Dismissing the summary calls `viewModel.dismissPostDrive()` which nulls `postDriveData`.
+Once `postDrive != null`, `PostDriveScreen` takes precedence over all other screens. Dismissing the summary calls `viewModel.dismissPostDrive()` which nulls `postDrive`.
 
 ## Vehicle health & diagnostics
 
@@ -243,7 +243,8 @@ Clear requires confirmation dialog; success shows a banner.
 MPAndroidChart `LineChart` wrapped in `AndroidView`. Key behaviours:
 - ELM327 uses `ATS0` (no spaces), so responses look like `"410C1AF8"` not `"41 0C 1A F8"`
 - Normalize mode (`%` chip in header): scales each PID to `(v − min)/(max − min) × 100` so sensors with very different ranges are directly comparable on one axis
-- CSV export via `MainViewModel.buildCsvContent()` (all chart entries, sorted by elapsed time)
+- **Full drive** opens the timeline from the first reading. Pan and pinch to inspect a time range, or use **Live** to follow the latest 90 seconds. Historical windows seek into the recording, retaining extrema when many samples share a screen pixel.
+- Live and saved-drive CSV exports stream all recorded measurements. Older saved drives use their original embedded CSV.
 
 ## Demo mode
 

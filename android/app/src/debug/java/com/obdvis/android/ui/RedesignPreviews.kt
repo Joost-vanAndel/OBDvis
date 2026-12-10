@@ -131,11 +131,11 @@ fun SettingsRedesignPreview() = PreviewHost {
 @Preview(name = "Summary · 320", widthDp = 320, heightDp = 1000)
 @Composable
 fun SummaryRedesignPreview() = PreviewHost {
-    PostDriveScreen(PostDriveData(
+    PostDriveScreen(com.obdvis.android.domain.health.SavedDrive(PostDriveData(
         sessionStartMs = 0, sessionEndMs = 120_000, findingRecords = emptyList(), totalHealthChecks = 4,
         operatingStateCounts = mapOf(OperatingState.CRUISE to 4), peakRpm = 1937f,
         peakSpeedKph = 38f, peakCoolantTempC = 92f,
-    ), "time,rpm\n0,1937", {}, {})
+    ), "time,rpm\n0,1937"), {}, {})
 }
 
 @Preview(name = "History empty · 320", widthDp = 320, heightDp = 700)
