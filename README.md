@@ -26,8 +26,8 @@ The captures below show the earlier UI.
   and clear data-limitations reporting.
 - Rolling diagnostics for fuel trims, O2 sensors, temperatures, idle stability, charging,
   fuel-system state, emissions monitors, and other supported signals.
-- Driving-context analysis that distinguishes conditions such as cold start, warm idle,
-  cruise, acceleration, and deceleration.
+- Driving-context analysis shows idle, cruise, acceleration, and deceleration alongside engine
+  warm-up. The post-drive report shows the share of the drive spent warming up.
 - Fuel Trim Deep Dive with 60-second trends, per-bank values, and focused findings.
 - Stored and pending DTC reading, generic system guidance, user-initiated web search,
   and clear-code confirmation.

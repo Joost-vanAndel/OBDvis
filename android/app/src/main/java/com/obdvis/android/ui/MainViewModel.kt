@@ -35,6 +35,7 @@ import com.obdvis.android.domain.health.FindingSeverity
 import com.obdvis.android.domain.health.FindingStateManager
 import com.obdvis.android.domain.health.FindingStatus
 import com.obdvis.android.domain.health.HealthState
+import com.obdvis.android.domain.health.WarmUpTracker
 import com.obdvis.android.domain.health.OperatingState
 import com.obdvis.android.domain.health.PeakGForce
 import com.obdvis.android.domain.health.PostDriveData
@@ -450,7 +451,10 @@ class MainViewModel(
             "rpm"     -> peakRpm = maxOf(peakRpm ?: sample.value, sample.value)
             "speed"   -> peakSpeedKph = maxOf(peakSpeedKph ?: sample.value, sample.value)
             "oil_temp" -> peakOilTempC = maxOf(peakOilTempC ?: sample.value, sample.value)
-            "coolant" -> peakCoolantTempC = maxOf(peakCoolantTempC ?: sample.value, sample.value)
+            "coolant" -> {
+                warmUpTracker.observe(sample.value, sample.timestampMs)
+                peakCoolantTempC = maxOf(peakCoolantTempC ?: sample.value, sample.value)
+            }
         }
 
         if (sample.pidId != "obd_voltage") _ecuResponseMs.value = sample.latencyMs
@@ -539,6 +543,7 @@ class MainViewModel(
         findingStateManager.reset()
         _activeFindings.value = emptyMap()
         _findingEventLog.value = emptyList()
+        warmUpTracker = WarmUpTracker()
         operatingStateCounts.clear()
         vehicleStateHistory.clear()
         totalHealthChecks = 0
@@ -564,6 +569,7 @@ class MainViewModel(
     val findingEventLog: StateFlow<List<FindingEvent>> = _findingEventLog.asStateFlow()
 
     // Per-session operating state distribution and vehicle state history for interpreter
+    private var warmUpTracker = WarmUpTracker()
     private val operatingStateCounts = mutableMapOf<OperatingState, Int>()
     private val vehicleStateHistory = mutableListOf<VehicleState>()
     private var totalHealthChecks = 0
@@ -637,6 +643,7 @@ class MainViewModel(
             findingRecords = findingStateManager.snapshotAllRecords(),
             totalHealthChecks = totalHealthChecks,
             operatingStateCounts = operatingStateCounts.toMap(),
+            warmUpDurations = warmUpTracker.snapshot(endMs),
             dtcResult = _dtcResult.value,
             peakRpm = peakRpm,
             peakSpeedKph = peakSpeedKph,

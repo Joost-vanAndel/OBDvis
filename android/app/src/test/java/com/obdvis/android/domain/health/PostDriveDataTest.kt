@@ -54,12 +54,12 @@ class PostDriveDataTest {
     @Test
     fun `operatingStateBreakdown reflects operatingStateCounts`() {
         val counts = mapOf(
-            OperatingState.WARM_IDLE to 2,
+            OperatingState.IDLE to 2,
             OperatingState.CRUISE to 1,
             OperatingState.ACCELERATION to 1,
         )
         val breakdown = data(operatingStateCounts = counts).operatingStateBreakdown
-        assertEquals(2, breakdown[OperatingState.WARM_IDLE])
+        assertEquals(2, breakdown[OperatingState.IDLE])
         assertEquals(1, breakdown[OperatingState.CRUISE])
         assertEquals(1, breakdown[OperatingState.ACCELERATION])
     }

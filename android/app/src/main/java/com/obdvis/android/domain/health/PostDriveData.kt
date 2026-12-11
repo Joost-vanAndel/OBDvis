@@ -23,6 +23,7 @@ data class PostDriveData(
     val peakOilTempC: Float? = null,
     val clearHistory: List<CodeClear> = emptyList(),
     val averageReadRateHz: Float? = null,
+    val warmUpDurations: WarmUpDurations? = null,
 ) {
     val durationMs: Long get() = sessionEndMs - sessionStartMs
 

@@ -38,6 +38,13 @@ class ObdResponseParserTest {
     }
 
     @Test
+    fun `incomplete zero rpm payload is missing data`() {
+        assertNull(parser.parse(rpmPid, "410C00"))
+        assertNull(parser.parse(rpmPid, "410C000"))
+        assertEquals(0f, parser.parse(rpmPid, "410C0000"))
+    }
+
+    @Test
     fun `parse lowercase response is treated case-insensitively`() {
         val result = parser.parse(rpmPid, "410c1af8")
         assertEquals(1726f, result)

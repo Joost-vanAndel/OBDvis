@@ -11,6 +11,7 @@ import com.obdvis.android.domain.health.OperatingState
 import com.obdvis.android.domain.health.PeakGForce
 import com.obdvis.android.domain.health.PostDriveData
 import com.obdvis.android.domain.health.SavedDrive
+import com.obdvis.android.domain.health.WarmUpDurations
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -89,6 +90,38 @@ class DriveHistoryStoreTest {
             assertEquals(expected, store.recoverCheckpoint()?.summary?.peakGForce)
             assertEquals(expected, store.load().single { it.id == version.toLong() }.summary.peakGForce)
         }
+    }
+
+    @Test
+    fun `version one motion counts survive without inventing warm-up durations`() {
+        val file = directory.resolve("1000.obd-drive")
+        requireNotNull(javaClass.getResourceAsStream("/history-v1.obd-drive")).use { stream ->
+            file.outputStream().use { stream.copyTo(it) }
+        }
+        val summary = DriveHistoryStore(directory).load().single().summary
+        assertEquals(mapOf(OperatingState.IDLE to 1, OperatingState.CRUISE to 1,
+            OperatingState.UNKNOWN to 3), summary.operatingStateCounts)
+        assertEquals(null, summary.warmUpDurations)
+    }
+
+    @Test
+    fun `pre-release warm-up drive survives recovery from version two`() {
+        val checkpoint = directory.resolve("active-drive.checkpoint")
+        val versionOne = requireNotNull(javaClass.getResourceAsStream("/history-v1.obd-drive")).use {
+            java.util.zip.GZIPInputStream(it).readBytes()
+        }
+        java.io.DataOutputStream(java.util.zip.GZIPOutputStream(checkpoint.outputStream())).use {
+            it.writeInt(0x4F424448)
+            it.writeInt(2)
+            it.write(versionOne, 8, versionOne.size - 8)
+            it.writeBoolean(true)
+            it.writeLong(10_000)
+            it.writeLong(50_000)
+        }
+        val store = DriveHistoryStore(directory)
+        val expected = WarmUpDurations(10_000, 50_000)
+        assertEquals(expected, store.recoverCheckpoint()?.summary?.warmUpDurations)
+        assertEquals(expected, store.load().single().summary.warmUpDurations)
     }
 
     @Test
@@ -187,8 +220,9 @@ class DriveHistoryStoreTest {
                 sessionEndMs = endMs,
                 findingRecords = listOf(record),
                 totalHealthChecks = 8,
+                warmUpDurations = WarmUpDurations(300, 500),
                 operatingStateCounts = mapOf(
-                    OperatingState.WARM_IDLE to 3,
+                    OperatingState.IDLE to 3,
                     OperatingState.CRUISE to 5,
                 ),
                 dtcResult = DtcReadResult(

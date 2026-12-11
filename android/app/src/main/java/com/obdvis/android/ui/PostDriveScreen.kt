@@ -89,6 +89,7 @@ fun PostDriveScreen(
                 SessionOverviewCard(data)
                 PeakValuesCard(data)
                 OperatingStatesCard(data)
+                WarmUpCard(data)
                 GForceCard(data)
                 DtcSummaryCard(data, onSearchDtc)
                 ClearHistory(data.clearHistory, onSearchDtc, "No DTC clears saved with this drive.")
@@ -225,6 +226,38 @@ private fun OperatingStatesCard(data: PostDriveData) {
                         }
                     }
                     repeat(columns - entries.size) { Spacer(Modifier.weight(1f)) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WarmUpCard(data: PostDriveData) {
+    val durations = data.warmUpDurations
+    SummaryCard("Engine warm-up") {
+        if (durations == null || data.durationMs <= 0L) {
+            Text("Warm-up timing unavailable for this drive", color = SubText)
+            return@SummaryCard
+        }
+        val unknownMs = (data.durationMs - durations.coldMs - durations.warmedUpMs).coerceAtLeast(0L)
+        val phases = listOf(
+            Triple("Cold start", durations.coldMs, EngineSignal),
+            Triple("Warmed up", durations.warmedUpMs, Success),
+            Triple("Unknown", unknownMs, Border),
+        )
+        Row(Modifier.fillMaxWidth().height(8.dp)) {
+            phases.forEach { (_, ms, color) ->
+                if (ms > 0) Spacer(Modifier.weight(ms.toFloat()).fillMaxHeight().background(color))
+            }
+        }
+        phases.forEach { (label, ms, color) ->
+            if (label != "Unknown" || ms > 0) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Spacer(Modifier.size(8.dp).background(color))
+                    Text(label, color = OnSurface, modifier = Modifier.weight(1f))
+                    Text("%.0f%%".format(ms * 100.0 / data.durationMs), color = SubText)
                 }
             }
         }

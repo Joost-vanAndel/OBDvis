@@ -2,13 +2,10 @@ package com.obdvis.android.domain.health
 
 /** Coarse label describing what the vehicle is currently doing. */
 enum class OperatingState(val label: String) {
-    COLD_START("Cold start"),
-    WARM_IDLE("Warm idle"),
+    IDLE("Idle"),
     CRUISE("Cruising"),
     ACCELERATION("Accelerating"),
     DECELERATION("Decelerating"),
-    /** Engine off while vehicle is moving — hybrid electric drive or regenerative deceleration. */
-    EV_DRIVE("Electric drive"),
     UNKNOWN("Unknown"),
 }
 

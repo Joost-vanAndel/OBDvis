@@ -140,7 +140,13 @@ private fun HealthStatusHeader(
     ) {
         Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
             Text(
-                summary?.operatingState?.label ?: "—",
+                summary?.let { snapshot ->
+                    buildList {
+                        add(snapshot.operatingState.label)
+                        add(snapshot.vehicleState.warmUpPhase.label)
+                        if (snapshot.vehicleState.electricDrive) add("Electric drive")
+                    }.joinToString(" · ")
+                } ?: "—",
                 style = MaterialTheme.typography.titleSmall,
                 color = OnSurface,
             )

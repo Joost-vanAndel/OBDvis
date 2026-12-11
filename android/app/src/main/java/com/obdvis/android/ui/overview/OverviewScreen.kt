@@ -59,7 +59,7 @@ fun OverviewScreen(
     val battery = latestValues["obd_voltage"] ?: latestValues["ecu_voltage"]
     val throttle = latestValues["throttle"]
     val speedEntries = chartData["speed"] ?: emptyList()
-    val drivingState = healthState.summaryOrNull()?.operatingState ?: OperatingState.UNKNOWN
+    val summary = healthState.summaryOrNull()
     val largeText = LocalDensity.current.fontScale > 1.3f
 
     Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -68,7 +68,7 @@ fun OverviewScreen(
                 .verticalScroll(rememberScrollState()).padding(AppSpace.md),
             verticalArrangement = Arrangement.spacedBy(AppSpace.sm),
         ) {
-            ConnectionPanel(adapterName, demo, rates, ecuResponseMs, battery, drivingState)
+            ConnectionPanel(adapterName, demo, rates, ecuResponseMs, battery, summary)
 
             InstrumentPair(largeText,
                 first = { SpeedGauge("ENGINE SPEED", rpm, "rpm", 8000, EngineSignal, it) },
@@ -99,7 +99,7 @@ fun OverviewScreen(
 
 @Composable
 private fun ConnectionPanel(adapterName: String?, demo: Boolean, rates: Map<String, Float>,
-    ecuResponseMs: Long?, battery: Float?, drivingState: OperatingState) {
+    ecuResponseMs: Long?, battery: Float?, summary: DiagnosticSummary?) {
     val receiving = rates.any { (id, rate) -> id != "obd_voltage" && rate > 0f }
     val status = when {
         demo -> "Demo"
@@ -130,12 +130,12 @@ private fun ConnectionPanel(adapterName: String?, demo: Boolean, rates: Map<Stri
             if (stacked) {
                 Column(verticalArrangement = Arrangement.spacedBy(AppSpace.xxs)) {
                     adapter()
-                    DrivingStateChip(drivingState)
+                    DrivingStateChip(summary)
                 }
             } else {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(AppSpace.xs)) {
                     Box(Modifier.weight(1.2f)) { adapter() }
-                    Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { DrivingStateChip(drivingState) }
+                    Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { DrivingStateChip(summary) }
                 }
             }
         }
@@ -391,7 +391,19 @@ private fun batteryColor(v: Float?): Color = when {
 // ── Driving state chip ─────────────────────────────────────────────────────────
 
 @Composable
-private fun DrivingStateChip(state: OperatingState, modifier: Modifier = Modifier) {
+private fun DrivingStateChip(summary: DiagnosticSummary?, modifier: Modifier = Modifier) {
+    val state = summary?.operatingState ?: OperatingState.UNKNOWN
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(AppSpace.xxs)) {
+        DrivingMotionChip(state)
+        summary?.vehicleState?.let { vehicle ->
+            Text(vehicle.warmUpPhase.label, style = MaterialTheme.typography.labelSmall, color = SubText)
+            if (vehicle.electricDrive) Text("Electric drive", style = MaterialTheme.typography.labelMedium, color = ElectricSignal)
+        }
+    }
+}
+
+@Composable
+private fun DrivingMotionChip(state: OperatingState, modifier: Modifier = Modifier) {
     val textColor = state.displayColor
     Box(
         modifier = modifier
