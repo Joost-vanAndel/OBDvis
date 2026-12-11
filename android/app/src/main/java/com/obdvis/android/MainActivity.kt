@@ -117,8 +117,7 @@ class MainActivity : ComponentActivity() {
             }
 
             val connectionState by viewModel.connectionState.collectAsState()
-            val postDriveData by viewModel.postDriveData.collectAsState()
-            val postDriveCsvContent by viewModel.postDriveCsvContent.collectAsState()
+            val postDrive by viewModel.postDrive.collectAsState()
             val driveHistory by viewModel.driveHistory.collectAsState()
             var showDriveHistory by remember { mutableStateOf(false) }
             var selectedSavedDrive by remember {
@@ -130,11 +129,10 @@ class MainActivity : ComponentActivity() {
                     PermissionScreen(onPermissionsGranted = { permissionsGranted = true })
                 }
 
-                postDriveData != null -> {
-                    val currentSummary = postDriveData!!
+                postDrive != null -> {
+                    val drive = postDrive!!
                     PostDriveScreen(
-                        data = currentSummary,
-                        csvContent = postDriveCsvContent,
+                        drive = drive,
                         onDismiss = viewModel::dismissPostDrive,
                         onSearchDtc = this::searchForDtc,
                     )
@@ -143,8 +141,7 @@ class MainActivity : ComponentActivity() {
                 selectedSavedDrive != null -> {
                     val savedDrive = selectedSavedDrive!!
                     PostDriveScreen(
-                        data = savedDrive.summary,
-                        csvContent = savedDrive.csvContent,
+                        drive = savedDrive,
                         title = "Saved Drive",
                         onDismiss = { selectedSavedDrive = null },
                         onSearchDtc = this::searchForDtc,

@@ -22,6 +22,14 @@ class LiveTimeWindowTest {
         assertEquals(486f, window.bounds(320f, 501f).left, 0f)
     }
 
+    @Test fun fullDriveStartsAtZeroAndCanReturnToFollowing() {
+        val window = LiveTimeWindow()
+        window.release(0f, 86400f, 86400f, 86310f, 86400f)
+        assertEquals(ChartBounds(0f, 86401f, 0f, 86401f), window.bounds(0f, 86401f))
+        window.reset()
+        assertEquals(86311f, window.bounds(0f, 86401f).left, 0f)
+    }
+
     @Test fun zoomAtCurrentTimeHoldsUntilAPanReturnsToTheEdge() {
         val window = LiveTimeWindow()
         window.release(100f, 120f, 120f, 30f, 120f)

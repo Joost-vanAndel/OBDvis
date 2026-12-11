@@ -1,0 +1,89 @@
+package com.obdvis.android.data.history
+
+import com.obdvis.android.domain.health.PostDriveData
+import com.obdvis.android.domain.health.SavedDrive
+import com.obdvis.android.domain.model.SensorSample
+import java.io.ByteArrayOutputStream
+import java.nio.file.Files
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Test
+
+class DriveSampleLogTest {
+    private val directory = Files.createTempDirectory("obdvis-recording").toFile()
+    private val store = DriveHistoryStore(directory)
+    private val log = store.sampleLog(1000)
+
+    @After fun cleanUp() { directory.deleteRecursively() }
+
+    @Test fun wholeDriveAndDetailIncludeEarlyReadingsWhileStillRecording() {
+        store.startRecording(1000, listOf("rpm", "speed")).use { writer ->
+            repeat(10_001) { index ->
+                val time = index * 10f
+                val rpm = when (index) {
+                    21 -> 7000f
+                    22 -> 100f
+                    else -> 800f
+                }
+                writer.append(SensorSample("rpm", time, rpm))
+                writer.append(SensorSample("speed", time, 30f))
+            }
+            val whole = log.window(0f, 100_000f, setOf("rpm"), 10)
+            val rpm = whole.getValue("rpm")
+            assertEquals(setOf("rpm"), whole.keys)
+            assertEquals(0f, rpm.first().seconds, 0f)
+            assertEquals(100_000f, rpm.last().seconds, 0f)
+            assertTrue(rpm.size <= 40)
+            assertTrue(rpm.indexOf(RecordedPoint(210f, 7000f)) in 0 until rpm.indexOf(RecordedPoint(220f, 100f)))
+            val detail = log.window(200f, 230f, setOf("speed"), 100).getValue("speed")
+            assertEquals(listOf(200f, 210f, 220f, 230f), detail.map { it.seconds })
+        }
+        val csv = ByteArrayOutputStream().also(log::writeCsv).toString("UTF-8").trimEnd().lines()
+        assertEquals(20_003, csv.size)
+        assertEquals("0.000,rpm,800.0000", csv[1])
+        assertEquals("100000.000,speed,30.0000", csv.last())
+    }
+
+    @Test fun checkpointAndShortDriveRecoveryUseAllCompleteRecords() {
+        store.startRecording(1000, listOf("a")).use { writer ->
+            writer.append(SensorSample("a", 0f, 1f))
+            store.saveCheckpoint(SavedDrive(PostDriveData(1000, 2000, emptyList(), 0), ""))
+            writer.append(SensorSample("a", 2f, 2f))
+        }
+        log.file.appendBytes(byteArrayOf(0, 0, 0)) // interrupted final write
+        store.startRecording(5000, listOf("b")).use { it.append(SensorSample("b", 0f, 3f)) }
+
+        store.recoverCheckpoint()
+        val drives = store.load().associateBy { it.id }
+        val saved = drives.getValue(1000)
+        assertEquals("elapsed_s,pid,value\n0.000,a,1.0000\n2.000,a,2.0000\n",
+            ByteArrayOutputStream().also(saved::writeCsv).toString("UTF-8"))
+        assertTrue(saved.fileSizeBytes > log.file.length())
+        assertTrue(drives.getValue(5000).hasSamples)
+        assertEquals(listOf(5000L), store.delete(1000).map { it.id })
+        assertFalse(log.file.exists())
+        assertNull(store.recoverCheckpoint())
+    }
+
+    @Test fun concurrentExportStopsAtItsStartingRecordCount() {
+        store.startRecording(1000, listOf("rpm")).use { writer ->
+            repeat(1000) { writer.append(SensorSample("rpm", it.toFloat(), 800f)) }
+            val output = object : ByteArrayOutputStream() {
+                override fun write(bytes: ByteArray, offset: Int, length: Int) {
+                    writer.append(SensorSample("rpm", 1000f, 900f))
+                    super.write(bytes, offset, length)
+                }
+            }
+            log.writeCsv(output)
+            assertEquals(1001, output.toString("UTF-8").trimEnd().lines().size)
+            assertTrue(log.window(1000f, 1001f, setOf("rpm"), 100).getValue("rpm").isNotEmpty())
+        }
+    }
+
+    @Test fun interruptedFirstSampleDoesNotCreateAnEmptyDrive() {
+        store.startRecording(1000, listOf("rpm")).close()
+        log.file.appendBytes(byteArrayOf(0, 0))
+        assertNull(store.recoverCheckpoint())
+        assertTrue(store.load().isEmpty())
+    }
+}

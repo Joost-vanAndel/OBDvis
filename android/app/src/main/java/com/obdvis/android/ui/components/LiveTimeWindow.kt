@@ -8,9 +8,12 @@ internal data class ChartBounds(val minimum: Float, val maximum: Float, val left
 internal class LiveTimeWindow {
     private var pinnedLeft: Float? = null
     private var width = DEFAULT_WIDTH
-    val following get() = pinnedLeft == null
+    var entireDrive = false
+        private set
+    val following get() = pinnedLeft == null && !entireDrive
 
     fun reset() {
+        entireDrive = false
         pinnedLeft = null
         width = DEFAULT_WIDTH
     }
@@ -20,11 +23,16 @@ internal class LiveTimeWindow {
         if (span <= 0f) return
         val tolerance = maxOf(0.01f, span / 1000)
         val panned = abs(span - (initialRight - initialLeft)) <= tolerance && left > initialLeft + tolerance
+        entireDrive = span > initialRight - initialLeft + tolerance && left <= tolerance && right >= end - tolerance
         width = span
         pinnedLeft = if (panned && right >= end - tolerance) null else left
     }
 
     fun bounds(first: Float, latest: Float): ChartBounds {
+        if (entireDrive) {
+            val duration = latest.coerceAtLeast(1f)
+            return ChartBounds(0f, duration, 0f, duration)
+        }
         val left = pinnedLeft ?: (latest - width).coerceAtLeast(0f)
         val minimum = minOf(first, left)
         val maximum = maxOf(latest, left + width)
