@@ -3,11 +3,14 @@ package com.obdvis.android.ui.components
 import android.content.Context
 import android.graphics.Matrix
 import android.view.MotionEvent
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.ui.Alignment
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
@@ -89,17 +92,7 @@ fun LiveLineChart(
         }
     }
 
-    Column(modifier) {
-        Row {
-            TextButton(onClick = {
-                window.showDrive()
-                revision++
-            }, enabled = recording != null && !window.entireDrive) { Text("Full drive") }
-            TextButton(onClick = {
-                window.reset()
-                revision++
-            }, enabled = !window.following || bounds.width != 90f) { Text("Live") }
-        }
+    Box(modifier) {
         AndroidView(
             factory = { context ->
                 LiveChartView(context).apply {
@@ -155,8 +148,20 @@ fun LiveLineChart(
                 }
                 chart.bind(displayed, enabledPids, normalize, bounds)
             },
-            modifier = Modifier.fillMaxWidth().weight(1f).onSizeChanged { columns = it.width.coerceAtLeast(1) },
+            modifier = Modifier.fillMaxSize().onSizeChanged { columns = it.width.coerceAtLeast(1) },
         )
+        if (!window.following || bounds.width != 90f) {
+            IconButton(
+                onClick = {
+                    window.reset()
+                    revision++
+                },
+                modifier = Modifier.align(Alignment.TopEnd),
+                colors = IconButtonDefaults.iconButtonColors(containerColor = Background.copy(alpha = 0.85f)),
+            ) {
+                Icon(Icons.Default.Refresh, contentDescription = "Reset chart to latest 90 seconds")
+            }
+        }
     }
 }
 

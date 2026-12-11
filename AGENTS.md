@@ -243,7 +243,7 @@ Clear requires confirmation dialog; success shows a banner.
 MPAndroidChart `LineChart` wrapped in `AndroidView`. Key behaviours:
 - ELM327 uses `ATS0` (no spaces), so responses look like `"410C1AF8"` not `"41 0C 1A F8"`
 - Normalize mode (`%` chip in header): scales each PID to `(v − min)/(max − min) × 100` so sensors with very different ranges are directly comparable on one axis
-- **Full drive** opens the timeline from the first reading. Pan and pinch to inspect a time range, or use **Live** to follow the latest 90 seconds. Historical windows seek into the recording, retaining extrema when many samples share a screen pixel.
+- Pan and pinch to inspect a time range. Pinching fully out fits the whole drive as new readings arrive. The corner reset icon restores the latest 90 seconds. Historical windows seek into the recording, retaining extrema when many samples share a screen pixel.
 - Live and saved-drive CSV exports stream all recorded measurements. Older saved drives use their original embedded CSV.
 
 ## Demo mode

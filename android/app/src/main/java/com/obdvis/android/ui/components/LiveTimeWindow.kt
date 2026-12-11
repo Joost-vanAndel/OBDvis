@@ -18,16 +18,12 @@ internal class LiveTimeWindow {
         width = DEFAULT_WIDTH
     }
 
-    fun showDrive() {
-        entireDrive = true
-    }
-
     fun release(left: Float, right: Float, end: Float, initialLeft: Float, initialRight: Float) {
         val span = right - left
         if (span <= 0f) return
         val tolerance = maxOf(0.01f, span / 1000)
         val panned = abs(span - (initialRight - initialLeft)) <= tolerance && left > initialLeft + tolerance
-        entireDrive = false
+        entireDrive = span > initialRight - initialLeft + tolerance && left <= tolerance && right >= end - tolerance
         width = span
         pinnedLeft = if (panned && right >= end - tolerance) null else left
     }
