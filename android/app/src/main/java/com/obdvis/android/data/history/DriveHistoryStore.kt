@@ -295,7 +295,7 @@ private object DriveRecordCodec {
                     "COLD_START", "EV_DRIVE" -> OperatingState.UNKNOWN
                     else -> enumValueOf<OperatingState>(name)
                 }
-                put(state, getOrDefault(state, 0) + input.readInt())
+                put(state, (get(state) ?: 0) + input.readInt())
             }
         }
         val dtcResult = DtcReadResult(
