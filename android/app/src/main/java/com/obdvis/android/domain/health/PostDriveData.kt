@@ -1,5 +1,14 @@
 package com.obdvis.android.domain.health
 
+/** Start counting once motion can be assessed, then include unknown checks during the drive. */
+internal fun MutableMap<OperatingState, Int>.recordMotionCheck(summary: DiagnosticSummary) {
+    val vehicle = summary.vehicleState
+    if (isEmpty() && (vehicle.rpm == null || vehicle.speedKph == null || vehicle.throttlePct == null)) return
+
+    val state = summary.operatingState
+    this[state] = (this[state] ?: 0) + 1
+}
+
 data class AggregatedFinding(
     val finding: DiagnosticFinding,
     val occurrences: Int,
@@ -23,6 +32,7 @@ data class PostDriveData(
     val peakOilTempC: Float? = null,
     val clearHistory: List<CodeClear> = emptyList(),
     val averageReadRateHz: Float? = null,
+    val warmUpDurations: WarmUpDurations? = null,
 ) {
     val durationMs: Long get() = sessionEndMs - sessionStartMs
 

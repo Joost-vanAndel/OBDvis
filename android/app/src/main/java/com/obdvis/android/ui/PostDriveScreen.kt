@@ -34,6 +34,7 @@ import com.obdvis.android.domain.health.FindingSeverity
 import com.obdvis.android.domain.health.OperatingState
 import com.obdvis.android.domain.health.SavedDrive
 import com.obdvis.android.domain.health.PostDriveData
+import com.obdvis.android.domain.health.WarmUpPhase.Companion.WARM_COOLANT_C
 import com.obdvis.android.ui.theme.*
 import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
@@ -89,6 +90,7 @@ fun PostDriveScreen(
                 SessionOverviewCard(data)
                 PeakValuesCard(data)
                 OperatingStatesCard(data)
+                WarmUpCard(data)
                 GForceCard(data)
                 DtcSummaryCard(data, onSearchDtc)
                 ClearHistory(data.clearHistory, onSearchDtc, "No DTC clears saved with this drive.")
@@ -225,6 +227,52 @@ private fun OperatingStatesCard(data: PostDriveData) {
                         }
                     }
                     repeat(columns - entries.size) { Spacer(Modifier.weight(1f)) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WarmUpCard(data: PostDriveData) {
+    val durations = data.warmUpDurations
+    SummaryCard("Engine warm-up") {
+        if (durations == null || data.durationMs <= 0L) {
+            Text("Warm-up timing unavailable for this drive", color = SubText)
+            return@SummaryCard
+        }
+        val timeToWarm = when (val ms = durations.timeToWarmMs) {
+            null -> if (data.peakCoolantTempC?.let { it < WARM_COOLANT_C } == true) "Not observed" else "Unavailable"
+            0L -> "Warm at first reading"
+            else -> {
+                val seconds = TimeUnit.MILLISECONDS.toSeconds(ms)
+                "${seconds / 60}m ${seconds % 60}s"
+            }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(AppSpace.xs)) {
+            val origin = if (durations.timedFromSessionStart) "recording start" else "engine start"
+            Text("Time to ${WARM_COOLANT_C.toInt()} °C from $origin", Modifier.weight(1f), color = OnSurface)
+            Text(timeToWarm, color = OnSurface)
+        }
+        val unknownMs = (data.durationMs - durations.coldMs - durations.warmedUpMs).coerceAtLeast(0L)
+        val phases = listOf(
+            Triple("Cold start", durations.coldMs, EngineSignal),
+            Triple("Warmed up", durations.warmedUpMs, Success),
+            Triple("Unknown", unknownMs, Border),
+        )
+        Row(Modifier.fillMaxWidth().height(8.dp)) {
+            phases.forEach { (_, ms, color) ->
+                if (ms > 0) Spacer(Modifier.weight(ms.toFloat()).fillMaxHeight().background(color))
+            }
+        }
+        phases.forEach { (label, ms, color) ->
+            val percentage = (ms * 100.0 / data.durationMs).roundToInt()
+            if (label != "Unknown" || percentage > 0) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Spacer(Modifier.size(8.dp).background(color))
+                    Text(label, color = OnSurface, modifier = Modifier.weight(1f))
+                    Text("%d%%".format(percentage), color = SubText)
                 }
             }
         }

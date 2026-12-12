@@ -11,6 +11,7 @@ import com.obdvis.android.domain.health.OperatingState
 import com.obdvis.android.domain.health.PeakGForce
 import com.obdvis.android.domain.health.PostDriveData
 import com.obdvis.android.domain.health.SavedDrive
+import com.obdvis.android.domain.health.WarmUpDurations
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -88,6 +89,52 @@ class DriveHistoryStoreTest {
             val expected = PeakGForce(left = 0.1f, right = 0.2f, forward = 0.3f, backward = 0.8f)
             assertEquals(expected, store.recoverCheckpoint()?.summary?.peakGForce)
             assertEquals(expected, store.load().single { it.id == version.toLong() }.summary.peakGForce)
+        }
+    }
+
+    @Test
+    fun `version one motion counts survive without inventing warm-up durations`() {
+        val file = directory.resolve("1000.obd-drive")
+        requireNotNull(javaClass.getResourceAsStream("/history-v1.obd-drive")).use { stream ->
+            file.outputStream().use { stream.copyTo(it) }
+        }
+        val summary = DriveHistoryStore(directory).load().single().summary
+        assertEquals(mapOf(OperatingState.IDLE to 1, OperatingState.CRUISE to 1,
+            OperatingState.UNKNOWN to 3), summary.operatingStateCounts)
+        assertEquals(null, summary.warmUpDurations)
+    }
+
+    @Test
+    fun `older warm-up records retain their original timing basis through recovery`() {
+        val checkpoint = directory.resolve("active-drive.checkpoint")
+        val versionOne = requireNotNull(javaClass.getResourceAsStream("/history-v1.obd-drive")).use {
+            java.util.zip.GZIPInputStream(it).readBytes()
+        }
+        val store = DriveHistoryStore(directory)
+        for (version in listOf(2, 5, 6)) {
+            java.io.DataOutputStream(java.util.zip.GZIPOutputStream(checkpoint.outputStream())).use {
+                it.writeInt(0x4F424448)
+                it.writeInt(version)
+                it.write(versionOne, 8, versionOne.size - 8)
+                if (version >= 5) {
+                    it.writeBoolean(false) // peak oil temperature
+                    it.writeInt(0) // clear history
+                    it.writeBoolean(false) // average read rate
+                }
+                it.writeBoolean(true)
+                it.writeLong(10_000)
+                it.writeLong(50_000)
+                if (version == 6) {
+                    it.writeBoolean(true)
+                    it.writeLong(11_000)
+                }
+            }
+            val expected = if (version == 6) WarmUpDurations(10_000, 50_000, 11_000, timedFromSessionStart = true)
+                else WarmUpDurations(10_000, 50_000)
+            val recovered = requireNotNull(store.recoverCheckpoint())
+            assertEquals(expected, recovered.summary.warmUpDurations)
+            assertEquals(expected, store.load().single().summary.warmUpDurations)
+            store.delete(recovered.id)
         }
     }
 
@@ -187,8 +234,9 @@ class DriveHistoryStoreTest {
                 sessionEndMs = endMs,
                 findingRecords = listOf(record),
                 totalHealthChecks = 8,
+                warmUpDurations = WarmUpDurations(300, 500, timeToWarmMs = 400),
                 operatingStateCounts = mapOf(
-                    OperatingState.WARM_IDLE to 3,
+                    OperatingState.IDLE to 3,
                     OperatingState.CRUISE to 5,
                 ),
                 dtcResult = DtcReadResult(

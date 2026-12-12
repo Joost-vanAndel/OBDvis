@@ -73,7 +73,10 @@ data class VehicleState(
     val o2SensorsPresentRaw: Float? = null,
     /** PID 0x01 bytes C+D packed: high byte = availability mask, low byte = incomplete mask. */
     val monitorReadinessPacked: Float? = null,
+    val electricDrive: Boolean = false,
 ) {
+    val warmUpPhase: WarmUpPhase get() = WarmUpPhase.fromCoolant(coolantTempC)
+
     /** True when RPM data is available and above cranking threshold. */
     val engineOn: Boolean get() = (rpm ?: 0f) > 100f
 
@@ -133,10 +136,19 @@ data class VehicleState(
         fun fromSampleStore(store: SampleStore): VehicleState {
             fun fresh(pidId: String) = store.latestFreshValue(pidId, PidPriorityGroups.maxAgeMs(pidId))
             fun slow(pidId: String) = store.latestFreshValue(pidId, maxAgeMs = 60_000L)
+            val rpmSamples = store.window("rpm", PidPriorityGroups.maxAgeMs("rpm"))
+            val latestRpm = rpmSamples.lastOrNull()
+            val previousRpm = rpmSamples.getOrNull(rpmSamples.lastIndex - 1)
+            val speed = fresh("speed")
+            // Confirm an explicit zero twice. An absent, expired or low nonzero RPM is inconclusive.
+            val electricDrive = speed != null && speed >= 5f &&
+                latestRpm?.value == 0f && previousRpm?.value == 0f &&
+                latestRpm.timestampMs > previousRpm.timestampMs
             return VehicleState(
+                electricDrive            = electricDrive,
                 timestamp                = System.currentTimeMillis(),
-                rpm                      = fresh("rpm"),
-                speedKph                 = fresh("speed"),
+                rpm                      = latestRpm?.value,
+                speedKph                 = speed,
                 coolantTempC             = fresh("coolant"),
                 intakeTempC              = fresh("intake_temp"),
                 mafGps                   = fresh("maf"),

@@ -10,6 +10,7 @@ import com.obdvis.android.domain.health.FindingStatus
 import com.obdvis.android.domain.health.OperatingState
 import com.obdvis.android.domain.health.PeakGForce
 import com.obdvis.android.domain.health.PostDriveData
+import com.obdvis.android.domain.health.WarmUpDurations
 import com.obdvis.android.domain.health.SavedDrive
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
@@ -206,7 +207,7 @@ class DriveHistoryStore(
 
 private object DriveRecordCodec {
     private const val MAGIC = 0x4F424448 // "OBDH"
-    private const val VERSION = 4
+    private const val VERSION = 7
     private const val MAX_STRING_BYTES = 10 * 1024 * 1024
     private const val MAX_COLLECTION_SIZE = 10_000
 
@@ -258,6 +259,14 @@ private object DriveRecordCodec {
             writeStringList(entry.codes.pending)
         }
         output.writeNullableFloat(drive.summary.averageReadRateHz)
+        val durations = drive.summary.warmUpDurations
+        output.writeBoolean(durations != null)
+        durations?.let {
+            output.writeLong(it.coldMs)
+            output.writeLong(it.warmedUpMs)
+            output.writeNullableLong(it.timeToWarmMs)
+            output.writeBoolean(it.timedFromSessionStart)
+        }
     }
 
     fun read(input: DataInputStream): SavedDrive {
@@ -281,9 +290,14 @@ private object DriveRecordCodec {
             )
         }
 
-        val operatingStateCounts = buildMap {
+        val operatingStateCounts = buildMap<OperatingState, Int> {
             repeat(input.readCollectionSize()) {
-                put(enumValueOf<OperatingState>(input.readString()), input.readInt())
+                val state = when (val name = input.readString()) {
+                    "WARM_IDLE" -> OperatingState.IDLE
+                    "COLD_START", "EV_DRIVE" -> OperatingState.UNKNOWN
+                    else -> enumValueOf<OperatingState>(name)
+                }
+                put(state, (get(state) ?: 0) + input.readInt())
             }
         }
         val dtcResult = DtcReadResult(
@@ -306,10 +320,23 @@ private object DriveRecordCodec {
             null
         }
         val csvContent = input.readString()
-        val peakOilTempC = if (version >= 2) input.readNullableFloat() else null
-        val clearHistory = if (version >= 2) input.readList {
+        // A pre-release v2 build stored only the optional pair of warm-up durations after the CSV.
+        // Official v2 instead stored oil and clear history (5 or 9 bytes plus at least 16 per clear).
+        val extras = if (version == 2) DataInputStream(input.readBytes().inputStream()) else input
+        val warmUpOnly = version == 2 && (extras.available() == 1 || extras.available() == 17)
+        val peakOilTempC = if (version >= 2 && !warmUpOnly) extras.readNullableFloat() else null
+        val clearHistory = if (version >= 2 && !warmUpOnly) extras.readList {
             CodeClear(readLong(), DtcReadResult(readStringList(), readStringList()))
         } else emptyList()
+        val averageReadRateHz = if (version >= 4) extras.readNullableFloat() else null
+        val warmUpDurations = if ((version >= 5 || warmUpOnly) && extras.readBoolean()) {
+            WarmUpDurations(
+                coldMs = extras.readLong(),
+                warmedUpMs = extras.readLong(),
+                timeToWarmMs = if (version >= 6) extras.readNullableLong() else null,
+                timedFromSessionStart = if (version >= 7) extras.readBoolean() else version == 6,
+            )
+        } else null
 
         return SavedDrive(
             summary = PostDriveData(
@@ -325,7 +352,8 @@ private object DriveRecordCodec {
                 peakGForce = peakGForce,
                 peakOilTempC = peakOilTempC,
                 clearHistory = clearHistory,
-                averageReadRateHz = if (version >= 4) input.readNullableFloat() else null,
+                averageReadRateHz = averageReadRateHz,
+                warmUpDurations = warmUpDurations,
             ),
             csvContent = csvContent,
         )

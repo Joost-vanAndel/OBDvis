@@ -128,21 +128,22 @@ class DiagnosticsInterpreterTest {
     // ── operating state detection ─────────────────────────────────────────────
 
     @Test
-    fun `interpret warm idle conditions produces WARM_IDLE operating state`() {
+    fun `interpret warm idle conditions produces idle operating state`() {
         val summary = DiagnosticsInterpreter.interpret(
             state(rpm = 800f, speedKph = 0f, throttlePct = 5f, coolantTempC = 90f),
             emptyStore,
         )
-        assertEquals(OperatingState.WARM_IDLE, summary.operatingState)
+        assertEquals(OperatingState.IDLE, summary.operatingState)
     }
 
     @Test
-    fun `interpret cold engine conditions produces COLD_START operating state`() {
+    fun `cold engine can idle during warm-up`() {
         val summary = DiagnosticsInterpreter.interpret(
             state(rpm = 1000f, speedKph = 0f, throttlePct = 5f, coolantTempC = 30f),
             emptyStore,
         )
-        assertEquals(OperatingState.COLD_START, summary.operatingState)
+        assertEquals(OperatingState.IDLE, summary.operatingState)
+        assertEquals(WarmUpPhase.COLD_START, summary.vehicleState.warmUpPhase)
     }
 
     @Test
@@ -200,6 +201,89 @@ class DiagnosticsInterpreterTest {
             emptyStore,
         )
         assertEquals(OperatingState.UNKNOWN, summary.operatingState)
+    }
+
+    @Test
+    fun `missing rpm while moving does not imply electric drive`() {
+        val summary = DiagnosticsInterpreter.interpret(state(rpm = null, speedKph = 35f), emptyStore)
+        assertEquals(OperatingState.UNKNOWN, summary.operatingState)
+        assertFalse(hasFinding("ev_drive_state", summary))
+    }
+
+    @Test
+    fun `cold start coexists with acceleration and deceleration`() {
+        val cold = state(rpm = 2000f, speedKph = 68f, throttlePct = 70f, coolantTempC = 35f)
+        val accelerating = DiagnosticsInterpreter.interpret(cold, emptyStore)
+        val slowing = DiagnosticsInterpreter.interpret(
+            cold.copy(throttlePct = 3f), speedStore(80f, 77f, 74f, 71f, 68f),
+        )
+        assertEquals(OperatingState.ACCELERATION, accelerating.operatingState)
+        assertEquals(OperatingState.DECELERATION, slowing.operatingState)
+        assertEquals(WarmUpPhase.COLD_START, accelerating.vehicleState.warmUpPhase)
+        assertEquals(WarmUpPhase.COLD_START, slowing.vehicleState.warmUpPhase)
+    }
+
+    @Test
+    fun `old drop single spike and recovery do not imply current deceleration`() {
+        for (speeds in listOf(
+            floatArrayOf(90f, 85f, 80f, 80f, 80f),
+            floatArrayOf(90f, 80f, 80f, 80f),
+            floatArrayOf(90f, 85f, 80f, 78f, 80f),
+        )) {
+            val summary = DiagnosticsInterpreter.interpret(
+                state(rpm = 1500f, speedKph = 80f, throttlePct = 3f),
+                speedStore(*speeds),
+            )
+            assertEquals(OperatingState.CRUISE, summary.operatingState)
+        }
+    }
+
+    @Test
+    fun `engine can switch to electric drive at road speed with no observed stop`() {
+        val store = speedStore(20f, 22f, 24f, 26f, 28f)
+        val now = System.currentTimeMillis()
+        fun rpm(value: Float, ageMs: Long) =
+            store.add(SensorSample("rpm", 0f, value, now - ageMs))
+        rpm(1500f, 1500)
+        rpm(0f, 1000)
+        assertFalse(VehicleState.fromSampleStore(store).electricDrive)
+        rpm(0f, 500)
+        store.add(SensorSample("coolant", 0f, 30f, now))
+        val state = VehicleState.fromSampleStore(store)
+        assertTrue(state.electricDrive)
+        assertEquals(WarmUpPhase.COLD_START, state.warmUpPhase)
+        assertEquals(OperatingState.ACCELERATION, DiagnosticsInterpreter.interpret(state, store).operatingState)
+        rpm(700f, 0)
+        assertFalse(VehicleState.fromSampleStore(store).electricDrive)
+    }
+
+    @Test
+    fun `electric drive requires fresh speed and two distinct fresh zero rpm readings`() {
+        val now = System.currentTimeMillis()
+        val store = SampleStore()
+        fun add(pid: String, value: Float, ageMs: Long) =
+            store.add(SensorSample(pid, 0f, value, now - ageMs))
+        fun detected() = VehicleState.fromSampleStore(store).electricDrive
+        add("speed", 40f, 0)
+        assertFalse(detected())
+        add("rpm", 0f, 4000)
+        add("rpm", 0f, 3500)
+        assertFalse(detected())
+        add("rpm", 0f, 500)
+        assertFalse(detected())
+        add("rpm", 0f, 500)
+        assertFalse(detected())
+        add("rpm", 50f, 250)
+        assertFalse(detected())
+        store.clear()
+        add("speed", 40f, 3500)
+        add("rpm", 0f, 700)
+        add("rpm", 0f, 350)
+        assertFalse(detected())
+        add("speed", 0f, 0)
+        assertFalse(detected())
+        store.clear()
+        assertFalse(detected())
     }
 
     private fun speedStore(vararg speeds: Float): SampleStore {
@@ -270,7 +354,7 @@ class DiagnosticsInterpreterTest {
     // ── EGR control ───────────────────────────────────────────────────────────
 
     @Test
-    fun `interpret suppresses EGR error while hybrid is driving electrically`() {
+    fun `single snapshot with zero rpm leaves drivetrain unknown and suppresses EGR error`() {
         val summary = DiagnosticsInterpreter.interpret(
             state(
                 rpm = 0f,
@@ -281,7 +365,8 @@ class DiagnosticsInterpreterTest {
             emptyStore,
         )
 
-        assertEquals(OperatingState.EV_DRIVE, summary.operatingState)
+        assertEquals(OperatingState.UNKNOWN, summary.operatingState)
+        assertFalse(hasFinding("ev_drive_state", summary))
         assertFalse(hasFinding("egr_error_high", summary))
         assertFalse(summary.eligibleFindingIds.contains("egr_error_high"))
     }

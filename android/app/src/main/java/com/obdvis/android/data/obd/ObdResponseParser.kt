@@ -26,7 +26,7 @@ class ObdResponseParser {
         if (headerIdx == -1) return null
 
         val dataHex = cleaned.substring(headerIdx + header.length)
-        if (dataHex.isEmpty()) return null
+        if (dataHex.isEmpty() || dataHex.length % 2 != 0) return null
 
         val bytes = try {
             dataHex.chunked(2).map { it.toInt(16) }

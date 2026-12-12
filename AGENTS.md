@@ -207,7 +207,8 @@ Background path also calls `maybeNotify(newlyActiveFindings)` — posts a notifi
 
 `PostDriveData` (in `domain/health/`) is built by `capturePostDriveIfEligible()` using session accumulators from `MainViewModel`:
 - `findingRecords: List<FindingRecord>` — all findings seen this session (active, fading, and cleared), from `findingStateManager.snapshotAllRecords()`
-- `operatingStateCounts` / `operatingStateBreakdown` — count per `OperatingState`, accumulated in `applyHealthCheckResult()`
+- `operatingStateCounts` / `operatingStateBreakdown` — count per motion state, accumulated in `applyHealthCheckResult()`
+- `warmUpDurations` — elapsed time covered by fresh coolant readings per warm-up phase. Uncovered time is shown as unknown.
 - `aggregatedFindings: List<AggregatedFinding>` — computed from `findingRecords`; uses `peakSeverity`, ranked by severity then `occurrenceCount`; `AggregatedFinding` carries `occurrences` and `totalSnapshots`
 - `peakRpm`, `peakSpeedKph`, `peakCoolantTempC`, `peakGForce` — tracked in `MainViewModel` directly from `onSample()` / G-force events
 
@@ -221,7 +222,8 @@ Signature: `interpret(state: VehicleState, store: SampleStore, recentStates: Lis
 
 - **Time-based rules** (fuel trim severity, bank diff, O2 patterns) consume `store.stats(pidId, 30_000)` — rolling 30-second windows of real sensor readings, not snapshot counts
 - **State-conditioned rules** (idle RPM stability, fuel-trim pattern detection — vacuum leak / fuel delivery / MAF / rich-running — timing retard) still use `recentStates` because they require per-snapshot operating-state classification
-- Operating state detection: `COLD_START`, `WARM_IDLE`, `CRUISE`, `ACCELERATION`, `DECELERATION`, `UNKNOWN`
+- Electric drive is a separate inferred label. It requires fresh road speed of at least 5 km/h and two consecutive fresh, timestamp-distinct RPM readings of exactly zero.
+- Motion detection: `IDLE`, `CRUISE`, `ACCELERATION`, `DECELERATION`, `UNKNOWN`. Coolant independently determines warm-up phase (cold start below 80 °C, warmed up at or above 80 °C, unknown without fresh coolant).
 - Rules (in order): coolant temperature, oil temperature (cold at high RPM / overheating), operating state label, idle RPM stability (high / low / hunting, rolling std-dev over 5-snapshot window), fuel trim severity per bank (warn / likely / strong lean or rich), inter-bank fuel trim imbalance, fuel trim cross-condition patterns (vacuum leak, fuel delivery under load, MAF under-reporting, rich-running), upstream O2 (dead sensor, lazy/not-switching in closed loop), downstream O2 / catalyst (tracking upstream or persistently high voltage), ignition timing retard under load, fuel consumption rate at idle and cruise, charging voltage, ECU voltage drop vs OBD port, MIL runtime, distance since codes cleared / monitor readiness, fuel loop status (open-loop fault, closed-loop fault, warm-engine open loop), EGR error, EVAP leak, monitor readiness, DTC presence
 - All thresholds are explicit private constants — no ML
 - Produces `dataLimitations: List<String>` (missing/stale signals, absent condition windows) and `windowContext: DiagnosticWindowContext` (30 s stats for all key PIDs) alongside findings

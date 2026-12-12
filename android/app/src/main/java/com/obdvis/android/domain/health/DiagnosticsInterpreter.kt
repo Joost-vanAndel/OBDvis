@@ -1,5 +1,6 @@
 package com.obdvis.android.domain.health
 
+import com.obdvis.android.domain.health.WarmUpPhase.Companion.WARM_COOLANT_C
 import com.obdvis.android.domain.model.SensorSample
 import com.obdvis.android.domain.store.SampleStore
 import java.util.Locale
@@ -25,7 +26,6 @@ object DiagnosticsInterpreter {
 
     // ── Thresholds — easy to tune ──────────────────────────────────────────
     private const val COLD_COOLANT_C        = 40f   // below → engine cold
-    private const val WARM_COOLANT_C        = 80f   // above → fully warm
     private const val HOT_COOLANT_C         = 105f  // above → overheating warning
     private const val IDLE_RPM_MAX          = 1600f
     private const val IDLE_SPEED_KPH_MAX    = 5f
@@ -40,11 +40,11 @@ object DiagnosticsInterpreter {
     private const val CRUISE_THROTTLE_MAX   = 50f
     private const val DECEL_THROTTLE_MAX    = 5f
     private const val DECEL_SPEED_MIN       = 10f
-    private const val DECEL_TREND_WINDOW_MS       = 5_000L
-    private const val DECEL_TREND_MIN_SAMPLES     = 3
-    private const val DECEL_TREND_MIN_COVERAGE_MS = 2_000L
-    private const val DECEL_RATE_MAX_KPH_PER_SEC  = -0.5f
-    private const val DECEL_MIN_SPEED_DROP_KPH    = 2f
+    private const val SPEED_TREND_WINDOW_MS       = 5_000L
+    private const val SPEED_TREND_MIN_SAMPLES     = 3
+    private const val SPEED_TREND_MIN_COVERAGE_MS = 2_000L
+    private const val MIN_TREND_RATE_KPH_PER_SEC  = 0.5f
+    private const val MIN_TREND_CHANGE_KPH    = 2f
     private const val FUEL_TRIM_WARN_PCT          = 10f  // |avg combined| above → warning
     private const val FUEL_TRIM_LIKELY_FAULT_PCT  = 15f  // |avg combined| above → likely fault
     private const val FUEL_TRIM_STRONG_FAULT_PCT  = 20f  // |avg combined| above → strong fault
@@ -111,7 +111,6 @@ object DiagnosticsInterpreter {
     private const val THERMOSTAT_WARMUP_SEC        = 600f  // engine must have run this long before flagging
     private const val THERMOSTAT_STUCK_OPEN_C      = 70f   // coolant below this after warm-up → possible stuck-open thermostat
     private const val THERMOSTAT_AMBIENT_COLD_C    = -10f  // below this ambient, reduce confidence on thermostat finding
-    private const val EV_DRIVE_SPEED_MIN_KPH       = 5f    // vehicle moving above this with engine off → hybrid EV drive
 
     // ── RuleResult ─────────────────────────────────────────────────────────
 
@@ -141,9 +140,10 @@ object DiagnosticsInterpreter {
         store: SampleStore,
         recentStates: List<VehicleState> = emptyList(),
     ): DiagnosticSummary {
+        val speedTrend = sustainedSpeedTrend(store)
         val currentOperatingState = detectOperatingState(
             state = state,
-            speedIsDecreasing = hasSustainedSpeedDrop(store),
+            speedIsDecreasing = speedTrend == OperatingState.DECELERATION,
         )
         val opStateCache: Map<VehicleState, OperatingState> =
             recentStates.associateWith { detectOperatingState(it, speedIsDecreasing = false) }
@@ -166,7 +166,7 @@ object DiagnosticsInterpreter {
         val operatingState = currentOperatingState
         val results = buildList {
             add(temperatureFinding(state))
-            add(stuckThermostatFinding(state, recentStates, opStateOf))
+            add(stuckThermostatFinding(state, recentStates))
             add(oilTempFinding(state))
             add(operatingStateFinding(operatingState, state))
             add(idleRpmFinding(operatingState, state, recentStates, opStateOf))
@@ -186,7 +186,9 @@ object DiagnosticsInterpreter {
 
         return DiagnosticSummary(
             timestamp           = state.timestamp,
-            operatingState      = operatingState,
+            operatingState      = if (state.electricDrive) {
+                speedTrend ?: OperatingState.CRUISE
+            } else operatingState,
             vehicleState        = state,
             findings            = results.flatMap { it.findings },
             eligibleFindingIds  = results.flatMapTo(mutableSetOf()) { it.eligibleIds },
@@ -201,21 +203,14 @@ object DiagnosticsInterpreter {
         state: VehicleState,
         speedIsDecreasing: Boolean,
     ): OperatingState {
-        if (!state.engineOn) {
-            return if ((state.speedKph ?: 0f) >= EV_DRIVE_SPEED_MIN_KPH) OperatingState.EV_DRIVE
-                   else OperatingState.UNKNOWN
-        }
         val rpm = state.rpm ?: return OperatingState.UNKNOWN
-
-        val coolant = state.coolantTempC
-        if (coolant != null && coolant < COLD_COOLANT_C) return OperatingState.COLD_START
+        if (!state.engineOn) return OperatingState.UNKNOWN
 
         val speed = state.speedKph ?: return OperatingState.UNKNOWN
         val throttle = state.throttlePct ?: return OperatingState.UNKNOWN
 
         if (speed <= IDLE_SPEED_KPH_MAX && rpm <= IDLE_RPM_MAX && throttle <= IDLE_THROTTLE_MAX) {
-            return if (coolant != null && coolant < WARM_COOLANT_C) OperatingState.COLD_START
-            else OperatingState.WARM_IDLE
+            return OperatingState.IDLE
         }
 
         if (throttle >= ACCEL_THROTTLE_MIN) return OperatingState.ACCELERATION
@@ -234,14 +229,24 @@ object DiagnosticsInterpreter {
      * turn low-throttle cruising into deceleration. Both a minimum rate and a minimum total
      * drop are required over a sufficiently covered window.
      */
-    private fun hasSustainedSpeedDrop(store: SampleStore): Boolean {
-        val samples = store.window("speed", DECEL_TREND_WINDOW_MS)
+    private fun sustainedSpeedTrend(store: SampleStore): OperatingState? {
+        val samples = store.window("speed", SPEED_TREND_WINDOW_MS)
             .sortedBy { it.timestampMs }
-        if (samples.size < DECEL_TREND_MIN_SAMPLES) return false
+        if (samples.size < SPEED_TREND_MIN_SAMPLES) return null
 
         val firstTimestamp = samples.first().timestampMs
         val coverageMs = samples.last().timestampMs - firstTimestamp
-        if (coverageMs < DECEL_TREND_MIN_COVERAGE_MS) return false
+        if (coverageMs < SPEED_TREND_MIN_COVERAGE_MS) return null
+
+        // Verify that the net trend continues at the end of the window.
+        val latest = samples.last()
+        val recent = samples.filter { latest.timestampMs - it.timestampMs <= SPEED_TREND_MIN_COVERAGE_MS }
+        val netChange = latest.value - samples.first().value
+        if (abs(netChange) < MIN_TREND_CHANGE_KPH) return null
+        val direction = if (netChange > 0f) 1f else -1f
+        if ((latest.value - recent.first().value) * direction <= 0f ||
+            recent.any { (latest.value - it.value) * direction < 0f }) return null
+        if (samples.zipWithNext().count { (a, b) -> (b.value - a.value) * direction > 0f } < 2) return null
 
         val timesSec = samples.map { (it.timestampMs - firstTimestamp) / 1_000f }
         val meanTime = timesSec.average().toFloat()
@@ -253,12 +258,13 @@ object DiagnosticsInterpreter {
             covariance += timeDelta * (samples[index].value - meanSpeed)
             timeVariance += timeDelta * timeDelta
         }
-        if (timeVariance == 0f) return false
+        if (timeVariance == 0f) return null
 
         val rateKphPerSec = covariance / timeVariance
-        val estimatedDropKph = -rateKphPerSec * (coverageMs / 1_000f)
-        return rateKphPerSec <= DECEL_RATE_MAX_KPH_PER_SEC &&
-            estimatedDropKph >= DECEL_MIN_SPEED_DROP_KPH
+        val directedRate = rateKphPerSec * direction
+        if (directedRate < MIN_TREND_RATE_KPH_PER_SEC ||
+            directedRate * (coverageMs / 1_000f) < MIN_TREND_CHANGE_KPH) return null
+        return if (direction > 0f) OperatingState.ACCELERATION else OperatingState.DECELERATION
     }
 
     // ── Individual rules ───────────────────────────────────────────────────
@@ -306,16 +312,13 @@ object DiagnosticsInterpreter {
     private fun stuckThermostatFinding(
         state: VehicleState,
         recentStates: List<VehicleState>,
-        opStateOf: (VehicleState) -> OperatingState,
     ): RuleResult {
         val runTimeSec = state.engineRunTimeSec ?: return RuleResult.NONE
         val coolant    = state.coolantTempC     ?: return RuleResult.NONE
         if (runTimeSec < THERMOSTAT_WARMUP_SEC) return RuleResult.NONE
         if (coolant >= THERMOSTAT_STUCK_OPEN_C) return RuleResult.NONE
-        // On hybrids the engine runs intermittently, so accumulated run time can be spread
-        // over a much longer wall-clock drive. If EV_DRIVE states are present in recent
-        // history, the slow warm-up is expected rather than a fault.
-        if (recentStates.any { opStateOf(it) == OperatingState.EV_DRIVE }) return RuleResult.NONE
+        // Intermittent engine operation can explain slow warm-up regardless of drivetrain.
+        if (recentStates.any { it.rpm == 0f && (it.speedKph ?: 0f) >= IDLE_SPEED_KPH_MAX }) return RuleResult.NONE
         val eligible   = setOf("thermostat_stuck_open")
         val ambient    = state.ambientTempC
         val coldAmbient = ambient != null && ambient < THERMOSTAT_AMBIENT_COLD_C
@@ -347,23 +350,15 @@ object DiagnosticsInterpreter {
         state: VehicleState,
     ): RuleResult {
         val eligible = setOf(
-            "idle_state", "cold_start", "cruise_state",
-            "acceleration_state", "deceleration_state", "ev_drive_state",
+            "idle_state", "cruise_state",
+            "acceleration_state", "deceleration_state",
         )
         val evidence = buildEvidenceMap(state)
         val finding = when (opState) {
-            OperatingState.WARM_IDLE -> DiagnosticFinding(
+            OperatingState.IDLE -> DiagnosticFinding(
                 id          = "idle_state",
                 title       = "At idle",
                 description = "Vehicle is at idle. Sensor readings look consistent with normal idle conditions.",
-                severity    = FindingSeverity.INFO,
-                confidence  = FindingConfidence.MEDIUM,
-                evidence    = evidence,
-            )
-            OperatingState.COLD_START -> DiagnosticFinding(
-                id          = "cold_start",
-                title       = "Cold start / warm-up",
-                description = "Engine is running but not yet at full operating temperature. Elevated idle RPM may be normal.",
                 severity    = FindingSeverity.INFO,
                 confidence  = FindingConfidence.MEDIUM,
                 evidence    = evidence,
@@ -392,14 +387,6 @@ object DiagnosticsInterpreter {
                 confidence  = FindingConfidence.MEDIUM,
                 evidence    = evidence,
             )
-            OperatingState.EV_DRIVE -> DiagnosticFinding(
-                id          = "ev_drive_state",
-                title       = "Running on electric drive",
-                description = "Engine is off while the vehicle is moving — ICE-specific diagnostics (fuel trim, O2 sensors, fuel loop, EGR) are paused until the engine restarts.",
-                severity    = FindingSeverity.INFO,
-                confidence  = FindingConfidence.MEDIUM,
-                evidence    = evidence,
-            )
             OperatingState.UNKNOWN -> return RuleResult.NONE
         }
         return RuleResult(listOf(finding), eligible)
@@ -408,8 +395,6 @@ object DiagnosticsInterpreter {
     private fun fuelTrimFinding(state: VehicleState, store: SampleStore, recentStates: List<VehicleState>, opStateOf: (VehicleState) -> OperatingState): RuleResult {
         // Severity and bank-diff rules consume 30s store stats that may include open-loop STFT
         // readings where the ECU ignores O2 feedback. Skip them when confirmed open loop.
-        // Pattern findings classify each historical state by operating condition and exclude
-        // COLD_START/UNKNOWN points, so they are naturally immune to transient open-loop periods.
         val closedLoopResult: RuleResult
         val severityResult: RuleResult
         if (state.isClosedLoop != false) {
@@ -561,11 +546,14 @@ object DiagnosticsInterpreter {
 
     private enum class TrimCondition { IDLE, CRUISE, ACCEL, OTHER }
 
-    private fun classifyTrimCondition(s: VehicleState, opStateOf: (VehicleState) -> OperatingState): TrimCondition = when (opStateOf(s)) {
-        OperatingState.WARM_IDLE    -> TrimCondition.IDLE
-        OperatingState.CRUISE       -> TrimCondition.CRUISE
-        OperatingState.ACCELERATION -> TrimCondition.ACCEL
-        else                        -> TrimCondition.OTHER
+    private fun classifyTrimCondition(s: VehicleState, opStateOf: (VehicleState) -> OperatingState): TrimCondition {
+        if (s.warmUpPhase != WarmUpPhase.WARMED_UP || s.isClosedLoop == false) return TrimCondition.OTHER
+        return when (opStateOf(s)) {
+            OperatingState.IDLE -> TrimCondition.IDLE
+            OperatingState.CRUISE -> TrimCondition.CRUISE
+            OperatingState.ACCELERATION -> TrimCondition.ACCEL
+            else -> TrimCondition.OTHER
+        }
     }
 
     private fun fuelTrimPatternFindings(
@@ -788,12 +776,12 @@ object DiagnosticsInterpreter {
     }
 
     private fun idleRpmFinding(opState: OperatingState, state: VehicleState, recentStates: List<VehicleState>, opStateOf: (VehicleState) -> OperatingState): RuleResult {
-        if (opState != OperatingState.WARM_IDLE) return RuleResult.NONE
+        if (opState != OperatingState.IDLE || state.warmUpPhase != WarmUpPhase.WARMED_UP) return RuleResult.NONE
         val currentRpm = state.rpm ?: return RuleResult.NONE
 
         val cutoff = state.timestamp - IDLE_RPM_WINDOW_MS
         val idleRpms = (recentStates + state)
-            .filter { it.timestamp >= cutoff && opStateOf(it) == OperatingState.WARM_IDLE }
+            .filter { it.timestamp >= cutoff && it.warmUpPhase == WarmUpPhase.WARMED_UP && opStateOf(it) == OperatingState.IDLE }
             .mapNotNull { it.rpm }
 
         if (idleRpms.size < IDLE_RPM_MIN_SAMPLES) return RuleResult.NONE
@@ -1192,6 +1180,7 @@ object DiagnosticsInterpreter {
         val cutoff = state.timestamp - TIMING_WINDOW_MS
         val allStates = (recentStates + state).filter { it.timestamp >= cutoff }
         val samples = allStates.mapNotNull { s ->
+            if ((s.coolantTempC ?: 0f) < COLD_COOLANT_C) return@mapNotNull null
             val timing = s.timingAdvanceDeg ?: return@mapNotNull null
             val op = opStateOf(s)
             if (op != OperatingState.CRUISE && op != OperatingState.ACCELERATION) return@mapNotNull null
@@ -1228,7 +1217,7 @@ object DiagnosticsInterpreter {
         val avg = rateStats.avg
         val windowSec = (FUEL_RATE_WINDOW_MS / 1000).toInt()
         val finding = when {
-            opState == OperatingState.WARM_IDLE && avg > FUEL_RATE_IDLE_HIGH -> DiagnosticFinding(
+            opState == OperatingState.IDLE && state.warmUpPhase == WarmUpPhase.WARMED_UP && avg > FUEL_RATE_IDLE_HIGH -> DiagnosticFinding(
                 id          = "fuel_rate_idle_high",
                 title       = "High fuel consumption at idle",
                 description = "Above the typical 1–2 L/h at idle. May indicate a leaking injector, rich fuel trim, or elevated idle RPM.",
@@ -1239,7 +1228,7 @@ object DiagnosticsInterpreter {
                     "Samples"       to "${rateStats.count} over ${windowSec}s",
                 ),
             )
-            opState == OperatingState.CRUISE && avg > FUEL_RATE_CRUISE_HIGH -> DiagnosticFinding(
+            opState == OperatingState.CRUISE && (state.coolantTempC ?: 0f) >= COLD_COOLANT_C && avg > FUEL_RATE_CRUISE_HIGH -> DiagnosticFinding(
                 id          = "fuel_rate_cruise_high",
                 title       = "High fuel consumption at cruise",
                 description = "Unusually high for steady-state driving — investigate alongside fuel trims.",
@@ -1374,8 +1363,6 @@ object DiagnosticsInterpreter {
         opStateOf: (VehicleState) -> OperatingState,
     ): List<String> {
         val out = mutableListOf<String>()
-        val evDriveDetected = recentStates.any { opStateOf(it) == OperatingState.EV_DRIVE }
-        if (evDriveDetected)             out += "Hybrid electric drive detected — fuel trim, O2, EGR, and thermostat rules paused during engine-off periods"
         if (state.rpm == null)           out += "RPM signal not fresh"
         if (state.coolantTempC == null)  out += "Coolant temperature not fresh"
         if (state.stftBank1Pct == null)  out += "Fuel trim data not available"
@@ -1386,9 +1373,9 @@ object DiagnosticsInterpreter {
         if (stftCount < FUEL_TRIM_MIN_SAMPLES) out += "Insufficient fuel trim history (${stftCount} samples, need $FUEL_TRIM_MIN_SAMPLES)"
         val patternCutoff = state.timestamp - FUEL_TRIM_PATTERN_WINDOW_MS
         val recentInWindow = recentStates.filter { it.timestamp >= patternCutoff }
-        val cruiseCount = recentInWindow.count { opStateOf(it) == OperatingState.CRUISE }
+        val cruiseCount = recentInWindow.count { classifyTrimCondition(it, opStateOf) == TrimCondition.CRUISE }
         if (cruiseCount < FUEL_TRIM_MIN_COND_SAMPLES) out += "No steady-cruise window available yet for pattern analysis"
-        val idleCount = recentInWindow.count { opStateOf(it) == OperatingState.WARM_IDLE }
+        val idleCount = recentInWindow.count { classifyTrimCondition(it, opStateOf) == TrimCondition.IDLE }
         if (idleCount < FUEL_TRIM_MIN_COND_SAMPLES) out += "Insufficient warm-idle data for idle pattern analysis"
         return out
     }
