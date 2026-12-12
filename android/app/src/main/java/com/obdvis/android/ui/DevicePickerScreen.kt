@@ -28,10 +28,11 @@ fun DevicePickerScreen(viewModel: MainViewModel, historyCount: Int, onOpenHistor
     val context = LocalContext.current
     val devices by viewModel.pairedDevices.collectAsState()
     val connectionState by viewModel.connectionState.collectAsState()
-    LaunchedEffect(Unit) { viewModel.loadPairedDevices(context) }
+    LaunchedEffect(viewModel) { viewModel.onDevicePickerOpened(context) }
 
     DevicePickerContent(devices, connectionState, historyCount, onOpenHistory,
-        viewModel::connect, viewModel::startDemo, viewModel::disconnect)
+        viewModel::connect, viewModel::startDemo, viewModel::disconnect,
+        onRefresh = { viewModel.loadPairedDevices(context) })
 }
 
 @Composable
@@ -43,6 +44,7 @@ internal fun DevicePickerContent(
     onConnect: (BluetoothDeviceInfo) -> Unit,
     onDemo: () -> Unit,
     onDismissError: () -> Unit,
+    onRefresh: () -> Unit,
 ) {
     val connecting = connectionState is ConnectionState.Connecting || connectionState is ConnectionState.Initializing
     OBDvisTheme {
@@ -80,7 +82,7 @@ internal fun DevicePickerContent(
                     Column(Modifier.padding(vertical = AppSpace.md), verticalArrangement = Arrangement.spacedBy(AppSpace.sm)) {
                         Text("Connect your vehicle", style = MaterialTheme.typography.headlineMedium)
                         Text("Select your paired ELM327 Bluetooth adapter.", style = MaterialTheme.typography.bodyLarge, color = SubText)
-                        Text("Pair the adapter in Android Settings first. It will appear in the list below.",
+                        Text("Pair your adapter in Android Settings, then tap Refresh. After the first reading, OBDvis remembers it for the next launch.",
                             style = MaterialTheme.typography.bodySmall, color = DimText)
                     }
                 }
@@ -96,7 +98,13 @@ internal fun DevicePickerContent(
                         }
                     }
                 }
-                item { SectionHeading("Paired devices") }
+                item {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween) {
+                        SectionHeading("Paired devices")
+                        TextButton(onClick = onRefresh, enabled = !connecting) { Text("Refresh") }
+                    }
+                }
                 if (devices.isEmpty()) {
                     item {
                         Text("No paired devices found", style = MaterialTheme.typography.bodyMedium, color = SubText,
