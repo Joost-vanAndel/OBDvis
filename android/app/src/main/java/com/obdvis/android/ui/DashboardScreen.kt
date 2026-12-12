@@ -24,6 +24,7 @@ import com.obdvis.android.domain.model.ConnectionState
 import com.obdvis.android.ui.components.SessionHeader
 import com.obdvis.android.ui.components.DashboardTabs
 import com.obdvis.android.ui.components.LiveLineChart
+import com.obdvis.android.ui.components.LiveSensorSetPicker
 import com.obdvis.android.ui.components.SensorSidebar
 import com.obdvis.android.ui.dtc.DtcScreen
 import com.obdvis.android.ui.health.FocusModesScreen
@@ -35,7 +36,6 @@ import com.obdvis.android.ui.theme.*
 @Composable
 fun DashboardScreen(viewModel: MainViewModel) {
     val connectionState by viewModel.connectionState.collectAsState()
-    val enabledPids by viewModel.enabledPids.collectAsState()
     val latestValues by viewModel.latestValues.collectAsState()
     val recording by viewModel.recording.collectAsState()
     val chartData by viewModel.chartData.collectAsState()
@@ -159,9 +159,10 @@ fun DashboardScreen(viewModel: MainViewModel) {
                     )
                 }
             } else {
+                val sets by viewModel.liveSensorSets.collectAsState()
                 SensorSidebar(
                     pids = PidRegistry.all,
-                    enabledPids = enabledPids,
+                    enabledPids = sets.enabledPids,
                     latestValues = latestValues,
                     rates = viewModel.readRates.collectAsState(initial = emptyMap()).value,
                     onToggle = viewModel::togglePid,
@@ -169,8 +170,12 @@ fun DashboardScreen(viewModel: MainViewModel) {
                     normalizeChart = normalizeChart,
                     onToggleNormalize = viewModel::toggleNormalizeChart,
                     modifier = Modifier.fillMaxWidth().weight(1f),
+                    setPicker = { modifier ->
+                        LiveSensorSetPicker(sets, viewModel::selectSensorSet, viewModel::saveSensorSetAs,
+                            viewModel::renameSensorSet, viewModel::deleteSelectedSensorSet, viewModel::saveSensorSetChanges, modifier)
+                    },
                 ) { chartModifier ->
-                    LiveLineChart(chartData, enabledPids, normalizeChart, chartModifier.padding(8.dp), recording)
+                    LiveLineChart(chartData, sets.enabledPids, normalizeChart, chartModifier.padding(8.dp), recording)
                 }
             }
             HorizontalDivider(color = Border)

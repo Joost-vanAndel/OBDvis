@@ -6,6 +6,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.tooling.preview.Preview
 import com.obdvis.android.domain.PidRegistry
+import com.obdvis.android.domain.LiveSensorSets
+import com.obdvis.android.ui.components.LiveSensorSetPicker
 import com.obdvis.android.domain.health.*
 import com.obdvis.android.ui.components.SessionHeader
 import com.obdvis.android.ui.components.DashboardTabs
@@ -84,8 +86,10 @@ fun DtcRedesignPreview() {
 fun SensorsRedesignPreview() {
     OBDvisTheme {
         PreviewHost {
-            SensorSidebar(PidRegistry.live, PidRegistry.live.take(4).toSet(), previewValues,
-                mapOf("rpm" to 4.2f, "speed" to 2.8f), {}, { _, _ -> }, false, {}, Modifier.fillMaxSize()) {
+            val sets = LiveSensorSets().select("engine")
+            SensorSidebar(PidRegistry.all, sets.enabledPids, previewValues,
+                mapOf("rpm" to 4.2f, "speed" to 2.8f), {}, { _, _ -> }, false, {}, Modifier.fillMaxSize(),
+                setPicker = { LiveSensorSetPicker(sets, {}, {}, {}, {}, {}, it) }) {
                 androidx.compose.foundation.layout.Spacer(it)
             }
         }
