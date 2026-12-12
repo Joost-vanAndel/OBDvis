@@ -207,7 +207,7 @@ class DriveHistoryStore(
 
 private object DriveRecordCodec {
     private const val MAGIC = 0x4F424448 // "OBDH"
-    private const val VERSION = 5
+    private const val VERSION = 7
     private const val MAX_STRING_BYTES = 10 * 1024 * 1024
     private const val MAX_COLLECTION_SIZE = 10_000
 
@@ -264,6 +264,8 @@ private object DriveRecordCodec {
         durations?.let {
             output.writeLong(it.coldMs)
             output.writeLong(it.warmedUpMs)
+            output.writeNullableLong(it.timeToWarmMs)
+            output.writeBoolean(it.timedFromSessionStart)
         }
     }
 
@@ -328,7 +330,12 @@ private object DriveRecordCodec {
         } else emptyList()
         val averageReadRateHz = if (version >= 4) extras.readNullableFloat() else null
         val warmUpDurations = if ((version >= 5 || warmUpOnly) && extras.readBoolean()) {
-            WarmUpDurations(extras.readLong(), extras.readLong())
+            WarmUpDurations(
+                coldMs = extras.readLong(),
+                warmedUpMs = extras.readLong(),
+                timeToWarmMs = if (version >= 6) extras.readNullableLong() else null,
+                timedFromSessionStart = if (version >= 7) extras.readBoolean() else version == 6,
+            )
         } else null
 
         return SavedDrive(

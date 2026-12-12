@@ -6,6 +6,22 @@ import org.junit.Test
 
 class PostDriveDataTest {
 
+    @Test
+    fun `motion breakdown skips startup and includes unknown checks once signals are ready`() {
+        val counts = mutableMapOf<OperatingState, Int>()
+        val waiting = DiagnosticSummary(0L, OperatingState.UNKNOWN, VehicleState.fromLatestValues(emptyMap()), emptyList())
+        val partial = waiting.vehicleState.copy(rpm = 900f, speedKph = 12f)
+        counts.recordMotionCheck(waiting)
+        counts.recordMotionCheck(waiting.copy(vehicleState = partial))
+        assertTrue(counts.isEmpty())
+
+        val ready = waiting.copy(vehicleState = partial.copy(throttlePct = 10f))
+        counts.recordMotionCheck(ready)
+        counts.recordMotionCheck(ready.copy(operatingState = OperatingState.CRUISE))
+        counts.recordMotionCheck(waiting)
+        assertEquals(mapOf(OperatingState.UNKNOWN to 2, OperatingState.CRUISE to 1), counts)
+    }
+
     private fun finding(id: String, severity: FindingSeverity) = DiagnosticFinding(
         id = id,
         title = id,

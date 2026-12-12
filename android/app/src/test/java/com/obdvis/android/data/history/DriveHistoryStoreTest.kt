@@ -105,23 +105,37 @@ class DriveHistoryStoreTest {
     }
 
     @Test
-    fun `pre-release warm-up drive survives recovery from version two`() {
+    fun `older warm-up records retain their original timing basis through recovery`() {
         val checkpoint = directory.resolve("active-drive.checkpoint")
         val versionOne = requireNotNull(javaClass.getResourceAsStream("/history-v1.obd-drive")).use {
             java.util.zip.GZIPInputStream(it).readBytes()
         }
-        java.io.DataOutputStream(java.util.zip.GZIPOutputStream(checkpoint.outputStream())).use {
-            it.writeInt(0x4F424448)
-            it.writeInt(2)
-            it.write(versionOne, 8, versionOne.size - 8)
-            it.writeBoolean(true)
-            it.writeLong(10_000)
-            it.writeLong(50_000)
-        }
         val store = DriveHistoryStore(directory)
-        val expected = WarmUpDurations(10_000, 50_000)
-        assertEquals(expected, store.recoverCheckpoint()?.summary?.warmUpDurations)
-        assertEquals(expected, store.load().single().summary.warmUpDurations)
+        for (version in listOf(2, 5, 6)) {
+            java.io.DataOutputStream(java.util.zip.GZIPOutputStream(checkpoint.outputStream())).use {
+                it.writeInt(0x4F424448)
+                it.writeInt(version)
+                it.write(versionOne, 8, versionOne.size - 8)
+                if (version >= 5) {
+                    it.writeBoolean(false) // peak oil temperature
+                    it.writeInt(0) // clear history
+                    it.writeBoolean(false) // average read rate
+                }
+                it.writeBoolean(true)
+                it.writeLong(10_000)
+                it.writeLong(50_000)
+                if (version == 6) {
+                    it.writeBoolean(true)
+                    it.writeLong(11_000)
+                }
+            }
+            val expected = if (version == 6) WarmUpDurations(10_000, 50_000, 11_000, timedFromSessionStart = true)
+                else WarmUpDurations(10_000, 50_000)
+            val recovered = requireNotNull(store.recoverCheckpoint())
+            assertEquals(expected, recovered.summary.warmUpDurations)
+            assertEquals(expected, store.load().single().summary.warmUpDurations)
+            store.delete(recovered.id)
+        }
     }
 
     @Test
@@ -220,7 +234,7 @@ class DriveHistoryStoreTest {
                 sessionEndMs = endMs,
                 findingRecords = listOf(record),
                 totalHealthChecks = 8,
-                warmUpDurations = WarmUpDurations(300, 500),
+                warmUpDurations = WarmUpDurations(300, 500, timeToWarmMs = 400),
                 operatingStateCounts = mapOf(
                     OperatingState.IDLE to 3,
                     OperatingState.CRUISE to 5,

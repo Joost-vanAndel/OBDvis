@@ -133,9 +133,9 @@ private fun ConnectionPanel(adapterName: String?, demo: Boolean, rates: Map<Stri
                     DrivingStateChip(summary)
                 }
             } else {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(AppSpace.xs)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(AppSpace.xs)) {
                     Box(Modifier.weight(1.2f)) { adapter() }
-                    Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { DrivingStateChip(summary) }
+                    DrivingStateChip(summary, Modifier.weight(1f), Alignment.End)
                 }
             }
         }
@@ -391,27 +391,35 @@ private fun batteryColor(v: Float?): Color = when {
 // ── Driving state chip ─────────────────────────────────────────────────────────
 
 @Composable
-private fun DrivingStateChip(summary: DiagnosticSummary?, modifier: Modifier = Modifier) {
+private fun DrivingStateChip(
+    summary: DiagnosticSummary?,
+    modifier: Modifier = Modifier,
+    alignment: Alignment.Horizontal = Alignment.Start,
+) {
     val state = summary?.operatingState ?: OperatingState.UNKNOWN
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(AppSpace.xxs)) {
-        DrivingMotionChip(state)
-        summary?.vehicleState?.let { vehicle ->
-            Text(vehicle.warmUpPhase.label, style = MaterialTheme.typography.labelSmall, color = SubText)
-            if (vehicle.electricDrive) Text("Electric drive", style = MaterialTheme.typography.labelMedium, color = ElectricSignal)
+    Column(modifier, horizontalAlignment = alignment, verticalArrangement = Arrangement.spacedBy(AppSpace.xxs)) {
+        summary?.vehicleState?.warmUpPhase?.let { phase ->
+            when (phase) {
+                WarmUpPhase.COLD_START -> StateChip(phase.label, EngineSignal)
+                WarmUpPhase.WARMED_UP -> StateChip(phase.label, Success)
+                WarmUpPhase.UNKNOWN -> Text(phase.label, style = MaterialTheme.typography.labelSmall, color = SubText)
+            }
+        }
+        StateChip(state.label, state.displayColor, Modifier.semantics { contentDescription = "Driving state: ${state.label}" })
+        if (summary?.vehicleState?.electricDrive == true) {
+            Text("Electric drive", style = MaterialTheme.typography.labelMedium, color = ElectricSignal)
         }
     }
 }
 
 @Composable
-private fun DrivingMotionChip(state: OperatingState, modifier: Modifier = Modifier) {
-    val textColor = state.displayColor
+private fun StateChip(label: String, textColor: Color, modifier: Modifier = Modifier) {
     Box(
         modifier = modifier
-            .semantics { contentDescription = "Driving state: ${state.label}" }
             .background(textColor.copy(alpha = 0.15f), RoundedCornerShape(16.dp))
             .padding(horizontal = 12.dp, vertical = 6.dp),
     ) {
-        Text(state.label, style = MaterialTheme.typography.labelMedium, color = textColor)
+        Text(label, style = MaterialTheme.typography.labelMedium, color = textColor)
     }
 }
 

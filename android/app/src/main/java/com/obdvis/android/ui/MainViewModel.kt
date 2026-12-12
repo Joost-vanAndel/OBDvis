@@ -39,6 +39,7 @@ import com.obdvis.android.domain.health.WarmUpTracker
 import com.obdvis.android.domain.health.OperatingState
 import com.obdvis.android.domain.health.PeakGForce
 import com.obdvis.android.domain.health.PostDriveData
+import com.obdvis.android.domain.health.recordMotionCheck
 import com.obdvis.android.domain.health.SavedDrive
 import com.obdvis.android.domain.health.VehicleState
 import com.obdvis.android.domain.polling.PidPriorityGroups
@@ -313,8 +314,7 @@ class MainViewModel(
         _activeFindings.value = updatedRecords
         _pastFindings.value = findingStateManager.clearedFindings().sortedByDescending { it.lastSeenMs }
         _findingEventLog.value = findingStateManager.eventLog()
-        operatingStateCounts[summary.operatingState] =
-            (operatingStateCounts[summary.operatingState] ?: 0) + 1
+        operatingStateCounts.recordMotionCheck(summary)
         vehicleStateHistory.add(0, summary.vehicleState)
         if (vehicleStateHistory.size > MAX_VEHICLE_STATE_HISTORY) {
             vehicleStateHistory.removeAt(vehicleStateHistory.lastIndex)
@@ -423,6 +423,7 @@ class MainViewModel(
         if (sample.pidId == "rpm") {
             val rpm = sample.value
             if (rpm >= ENGINE_RUNNING_RPM) {
+                warmUpTracker.observeRunningEngine(sample.timestampMs)
                 engineWasRunning = true
                 engineOffJob?.cancel()
                 engineOffJob = null
@@ -543,7 +544,6 @@ class MainViewModel(
         findingStateManager.reset()
         _activeFindings.value = emptyMap()
         _findingEventLog.value = emptyList()
-        warmUpTracker = WarmUpTracker()
         operatingStateCounts.clear()
         vehicleStateHistory.clear()
         totalHealthChecks = 0
@@ -569,7 +569,7 @@ class MainViewModel(
     val findingEventLog: StateFlow<List<FindingEvent>> = _findingEventLog.asStateFlow()
 
     // Per-session operating state distribution and vehicle state history for interpreter
-    private var warmUpTracker = WarmUpTracker()
+    private lateinit var warmUpTracker: WarmUpTracker
     private val operatingStateCounts = mutableMapOf<OperatingState, Int>()
     private val vehicleStateHistory = mutableListOf<VehicleState>()
     private var totalHealthChecks = 0
@@ -632,6 +632,7 @@ class MainViewModel(
 
     private fun markSessionStart() {
         sessionStartMs = System.currentTimeMillis()
+        warmUpTracker = WarmUpTracker()
         sessionStartElapsedMs = SystemClock.elapsedRealtime()
     }
 

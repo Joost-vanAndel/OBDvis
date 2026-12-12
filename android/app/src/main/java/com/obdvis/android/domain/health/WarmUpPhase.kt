@@ -18,7 +18,13 @@ enum class WarmUpPhase(val label: String) {
     }
 }
 
-data class WarmUpDurations(val coldMs: Long, val warmedUpMs: Long)
+data class WarmUpDurations(
+    val coldMs: Long,
+    val warmedUpMs: Long,
+    /** Elapsed to the first warm reading. Zero means the first usable reading was already warm. */
+    val timeToWarmMs: Long? = null,
+    val timedFromSessionStart: Boolean = false,
+)
 
 /** A coolant observation covers the following interval until replaced or stale. */
 class WarmUpTracker {
@@ -26,7 +32,23 @@ class WarmUpTracker {
     private var warmedUpMs = 0L
     private var lastMs: Long? = null
     private var phase = WarmUpPhase.UNKNOWN
+    private var engineStartMs: Long? = null
+    private var observedColdAtOrAfterStart = false
+    private var timeToWarmMs: Long? = null
     private val maxAgeMs = PidPriorityGroups.maxAgeMs("coolant")
+
+    @Synchronized
+    fun observeRunningEngine(timestampMs: Long) {
+        if (engineStartMs != null) return
+        engineStartMs = timestampMs
+
+        // A fresh coolant reading also describes the engine at the moment RPM confirms the start.
+        val coolantMs = lastMs ?: return
+        if (coolantMs >= timestampMs - maxAgeMs) {
+            observedColdAtOrAfterStart = phase == WarmUpPhase.COLD_START
+            if (phase == WarmUpPhase.WARMED_UP) timeToWarmMs = 0L
+        }
+    }
 
     @Synchronized
     fun observe(celsius: Float, timestampMs: Long) {
@@ -34,8 +56,15 @@ class WarmUpTracker {
         val totals = snapshot(timestampMs)
         coldMs = totals.coldMs
         warmedUpMs = totals.warmedUpMs
-        lastMs = timestampMs
         phase = WarmUpPhase.fromCoolant(celsius)
+        val startMs = engineStartMs
+        if (startMs != null && timestampMs >= startMs && timeToWarmMs == null) {
+            if (phase == WarmUpPhase.COLD_START) observedColdAtOrAfterStart = true
+            if (phase == WarmUpPhase.WARMED_UP) {
+                timeToWarmMs = if (observedColdAtOrAfterStart) timestampMs - startMs else 0L
+            }
+        }
+        lastMs = timestampMs
     }
 
     @Synchronized
@@ -44,6 +73,7 @@ class WarmUpTracker {
         return WarmUpDurations(
             coldMs + if (phase == WarmUpPhase.COLD_START) elapsed else 0L,
             warmedUpMs + if (phase == WarmUpPhase.WARMED_UP) elapsed else 0L,
+            timeToWarmMs,
         )
     }
 }
