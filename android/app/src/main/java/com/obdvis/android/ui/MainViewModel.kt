@@ -102,6 +102,7 @@ class MainViewModel(
 
     private val _pairedDevices = MutableStateFlow<List<BluetoothDeviceInfo>>(emptyList())
     val pairedDevices: StateFlow<List<BluetoothDeviceInfo>> = _pairedDevices.asStateFlow()
+    private var devicePickerOpened = false
 
     private val _enabledPids = MutableStateFlow(PidRegistry.live.toSet())
     val enabledPids: StateFlow<Set<PidDefinition>> = _enabledPids.asStateFlow()
@@ -214,11 +215,20 @@ class MainViewModel(
     private var sessionStartElapsedMs = 0L
     private var lastCapturedSessionStartMs: Long? = null
 
+    fun onDevicePickerOpened(context: Context) {
+        loadPairedDevices(context)
+        if (devicePickerOpened) return
+        devicePickerOpened = true
+        if (_connectionState.value != ConnectionState.Disconnected) return
+        val address = appSettings?.lastAdapterAddress ?: return
+        _pairedDevices.value.firstOrNull { it.address == address }?.let(::connect)
+    }
+
     @SuppressLint("MissingPermission")
     fun loadPairedDevices(context: Context) {
         val adapter = (context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager)
-            .adapter ?: return
-        _pairedDevices.value = adapter.bondedDevices.map { device ->
+            .adapter
+        _pairedDevices.value = adapter?.bondedDevices.orEmpty().map { device ->
             BluetoothDeviceInfo(
                 name = device.name ?: device.address,
                 address = device.address,
@@ -414,6 +424,9 @@ class MainViewModel(
     @Synchronized
     private fun onSample(session: Session, sample: SensorSample) {
         if (activeSession !== session) return
+        if (_latestValues.value.isEmpty()) {
+            adapterAddress?.let { appSettings?.lastAdapterAddress = it }
+        }
         driveHistoryStore?.let { store ->
             val writer = sampleWriter ?: store.startRecording(sessionStartMs, PidRegistry.all.map { it.id })
                 .also { sampleWriter = it }

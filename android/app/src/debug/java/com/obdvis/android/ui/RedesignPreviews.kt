@@ -158,12 +158,12 @@ fun FuelTrimRedesignPreview() = PreviewHost {
 @Composable
 fun ConnectionRedesignPreview() {
     DevicePickerContent(emptyList(), com.obdvis.android.domain.model.ConnectionState.Disconnected,
-        0, {}, {}, {}, {})
+        0, {}, {}, {}, {}, onRefresh = {})
 }
 
 @Preview(name = "Connection error · 320", widthDp = 320, heightDp = 700)
 @Composable
 fun ConnectionErrorRedesignPreview() {
     DevicePickerContent(emptyList(), com.obdvis.android.domain.model.ConnectionState.Error("Could not connect to the adapter."),
-        0, {}, {}, {}, {})
+        0, {}, {}, {}, {}, onRefresh = {})
 }
