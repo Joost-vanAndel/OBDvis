@@ -124,7 +124,7 @@ Excludes: `afr_ma_b1s1`, `afr_ma_b1s2`, `afr_ma_b2s1`, `afr_ma_b2s2`, `ref_torqu
 - `_activeFindings`  — `Map<String, FindingRecord>` managed by `FindingStateManager`; persists across interpreter cycles with ACTIVE/FADING lifecycle
 - `_findingEventLog` — `List<FindingEvent>` (max 200); timestamped `Appeared / Cleared / SeverityChanged` events shown on the Health tab event log
 - `vehicleStateHistory` — rolling `List<VehicleState>` (max 300); passed as `recentStates` to `DiagnosticsInterpreter` for state-conditioned rules
-- `sampleStore`      — rolling per-PID buffer; freshness-gated; feeds diagnostics and the priority scheduler
+- `sampleStore`      — rolling per-PID buffer of successful readings; feeds diagnostics and read-rate statistics
 
 Each `SensorSample` now carries `timestampMs` (wall-clock ms) and `latencyMs` (ECU round-trip time). Do not assume readings within one cycle share a timestamp.
 
@@ -141,7 +141,7 @@ Each `SensorSample` now carries `timestampMs` (wall-clock ms) and `latencyMs` (E
 
 The enabled/disabled PID toggle on the Live tab is **display-only** (chart lines + sidebar); it does not affect which PIDs are polled on other tabs.
 
-`OBDSession` uses `PriorityPollScheduler` to pick one PID per loop iteration (score = age_ms × weightFn(pidId)) rather than iterating all PIDs in fixed order. Voltage (ATRV) is interleaved every 5 s on its own schedule.
+`PriorityPollScheduler` tries new candidates in priority order, then scores eligible PIDs by time since the last attempt × current weight. Unusable responses defer that PID for 2, 5, 15, 60, then 300 seconds until a successful reading resets the delay. Transport exceptions count toward the session's connection-failure limit. Voltage (ATRV) is interleaved every 5 s on its own schedule.
 
 `Session.pollSnapshot()` — still exists on the interface and both implementations, but is **no longer called by the health-check path**; diagnostics now consume `SampleStore` directly.
 

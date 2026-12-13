@@ -1,5 +1,6 @@
 package com.obdvis.android.domain
 
+import android.util.Log
 import com.obdvis.android.data.bluetooth.BluetoothSocketStream
 import com.obdvis.android.data.obd.DtcParser
 import com.obdvis.android.data.obd.ElmCommandSender
@@ -9,7 +10,6 @@ import com.obdvis.android.data.obd.ObdResponseParser
 import com.obdvis.android.domain.model.PidDefinition
 import com.obdvis.android.domain.model.SensorSample
 import com.obdvis.android.domain.polling.PriorityPollScheduler
-import com.obdvis.android.domain.store.SampleStore
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
@@ -25,22 +25,17 @@ import kotlinx.coroutines.sync.withLock
  *
  * [enabledPids] and [weightFn] are called each polling cycle so tab switches
  * take effect immediately without restarting the session.
- *
- * [sampleStore] is shared with the ViewModel so the priority scheduler can make
- * freshness-aware decisions without a separate internal store.
  */
 class OBDSession(
     private val stream: BluetoothSocketStream,
     private val enabledPids: () -> List<PidDefinition>,
     private val weightFn: () -> (String) -> Float,
-    private val sampleStore: SampleStore,
 ) : Session {
     private val sender = ElmCommandSender(stream)
     private val parser = ObdResponseParser()
     // Serializes all ELM327 send/receive calls so the polling loop and one-shot
     // commands (readDtcs, clearDtcs, pollSnapshot) never interleave on the same socket.
     private val mutex = Mutex()
-    private val scheduler = PriorityPollScheduler(sampleStore)
     // Set once during readings() initialisation; used by pollSnapshot().
     @Volatile private var supportedPids: List<PidDefinition> = emptyList()
 
@@ -52,15 +47,21 @@ class OBDSession(
      * Cancel the collecting coroutine to stop polling.
      */
     override fun readings(): Flow<SensorSample> = flow {
-        val supportedHexes = ElmInitializer(sender).initialize()
-        // Exclude null-hex (AT-command) PIDs from OBD discovery; all OBD PIDs allowed if discovery failed.
+        val supportedHexes = mutex.withLock { ElmInitializer(sender).initialize() }
         val obdPids = PidRegistry.all.filter { it.hex != null }
-        val allSupported = obdPids
-            .let { all -> if (supportedHexes.isEmpty()) all else all.filter { it.hex!!.uppercase() in supportedHexes } }
+        val allSupported = if (supportedHexes == null) {
+            Log.w("OBDSession", "No usable 0100 bitmap. Probing selected PIDs.")
+            obdPids
+        } else {
+            obdPids.filter { it.hex!!.uppercase() in supportedHexes }.also {
+                Log.i("OBDSession", "PID discovery matched ${it.size} of ${obdPids.size} registered sensors.")
+            }
+        }
         supportedPids = allSupported   // expose for pollSnapshot()
         val supportedIds = allSupported.map { it.id }.toSet()
 
         val sessionStartNs = System.nanoTime()
+        val scheduler = PriorityPollScheduler()
         var lastVoltagePollMs = 0L
         var consecutiveFailures = 0
 
@@ -101,8 +102,6 @@ class OBDSession(
                 continue
             }
 
-            if (pids.isEmpty()) { delay(200); continue }
-
             val pid = scheduler.nextPid(pids, weightFn())
             if (pid == null) { delay(200); continue }
             val sample = try {
@@ -114,7 +113,9 @@ class OBDSession(
                 }
                 consecutiveFailures = 0
                 val latency = System.currentTimeMillis() - readStart
-                val value = parser.parse(pid, response) ?: continue
+                val value = parser.parse(pid, response)
+                scheduler.recordResponse(pid.id, hasValue = value != null)
+                if (value == null) continue
                 SensorSample(
                     pidId = pid.id,
                     elapsedSeconds = elapsed,
