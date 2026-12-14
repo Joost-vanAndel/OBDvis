@@ -7,4 +7,5 @@ data class BluetoothDeviceInfo(
     val name: String,
     val address: String,
     val device: BluetoothDevice,
+    val isLastAdapter: Boolean = false,
 )

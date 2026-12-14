@@ -12,6 +12,7 @@ import androidx.lifecycle.viewModelScope
 import com.github.mikephil.charting.data.Entry
 import com.obdvis.android.data.bluetooth.BluetoothSocketStream
 import com.obdvis.android.domain.DemoSession
+import com.obdvis.android.domain.LiveSensorSets
 import com.obdvis.android.domain.OBDSession
 import com.obdvis.android.domain.PidRegistry
 import com.obdvis.android.domain.Session
@@ -103,8 +104,8 @@ class MainViewModel(
     private val _pairedDevices = MutableStateFlow<List<BluetoothDeviceInfo>>(emptyList())
     val pairedDevices: StateFlow<List<BluetoothDeviceInfo>> = _pairedDevices.asStateFlow()
 
-    private val _enabledPids = MutableStateFlow(PidRegistry.live.toSet())
-    val enabledPids: StateFlow<Set<PidDefinition>> = _enabledPids.asStateFlow()
+    private val _liveSensorSets = MutableStateFlow(appSettings?.liveSensorSets ?: LiveSensorSets())
+    val liveSensorSets = _liveSensorSets.asStateFlow()
 
     private val _activeTab = MutableStateFlow(ActiveTab.OVERVIEW)
     val activeTab: StateFlow<ActiveTab> = _activeTab.asStateFlow()
@@ -170,7 +171,7 @@ class MainViewModel(
 
     private fun pidsForActiveTab(): List<PidDefinition> = when {
         _fuelTrimFocused.value -> FUEL_TRIM_PIDS
-        _activeTab.value == ActiveTab.LIVE && _appForegrounded.value -> _enabledPids.value.toList()
+        _activeTab.value == ActiveTab.LIVE && _appForegrounded.value -> _liveSensorSets.value.enabledPids.toList()
         else -> PidRegistry.health
     }
 
@@ -217,14 +218,16 @@ class MainViewModel(
     @SuppressLint("MissingPermission")
     fun loadPairedDevices(context: Context) {
         val adapter = (context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager)
-            .adapter ?: return
-        _pairedDevices.value = adapter.bondedDevices.map { device ->
+            .adapter
+        val lastAddress = appSettings?.lastAdapterAddress
+        _pairedDevices.value = adapter?.bondedDevices.orEmpty().map { device ->
             BluetoothDeviceInfo(
                 name = device.name ?: device.address,
                 address = device.address,
                 device = device,
+                isLastAdapter = device.address == lastAddress,
             )
-        }
+        }.sortedByDescending { it.isLastAdapter }
     }
 
     private fun startBackgroundChecks(skipSettle: Boolean = false) {
@@ -362,7 +365,7 @@ class MainViewModel(
                 }
 
                 val socketStream = BluetoothSocketStream(btSocket)
-                val session = OBDSession(socketStream, ::pidsForActiveTab, ::currentWeightFn, sampleStore)
+                val session = OBDSession(socketStream, ::pidsForActiveTab, ::currentWeightFn)
                 synchronized(this@MainViewModel) {
                     if (generation != sessionGeneration) return@launch
                     stream = socketStream
@@ -414,6 +417,9 @@ class MainViewModel(
     @Synchronized
     private fun onSample(session: Session, sample: SensorSample) {
         if (activeSession !== session) return
+        if (_latestValues.value.isEmpty()) {
+            adapterAddress?.let { appSettings?.lastAdapterAddress = it }
+        }
         driveHistoryStore?.let { store ->
             val writer = sampleWriter ?: store.startRecording(sessionStartMs, PidRegistry.all.map { it.id })
                 .also { sampleWriter = it }
@@ -749,7 +755,19 @@ class MainViewModel(
     fun toggleNormalizeChart() { _normalizeChart.update { !it } }
 
     fun togglePid(pid: PidDefinition) {
-        _enabledPids.update { if (pid in it) it - pid else it + pid }
+        setPidsEnabled(listOf(pid), pid !in _liveSensorSets.value.enabledPids)
+    }
+
+    fun selectSensorSet(id: String) = applySensorSets(_liveSensorSets.value.select(id))
+    fun saveSensorSetAs(name: String) = applySensorSets(_liveSensorSets.value.saveAs(name))
+    fun renameSensorSet(name: String) = applySensorSets(_liveSensorSets.value.rename(name))
+    fun deleteSelectedSensorSet() = applySensorSets(_liveSensorSets.value.deleteSelected())
+    fun saveSensorSetChanges() = applySensorSets(_liveSensorSets.value.saveChanges())
+
+    private fun applySensorSets(sets: LiveSensorSets) {
+        if (sets == _liveSensorSets.value) return
+        _liveSensorSets.value = sets
+        appSettings?.liveSensorSets = sets
     }
 
     private val _gForce = MutableStateFlow(0f to 0f)
@@ -770,7 +788,9 @@ class MainViewModel(
     fun resetPeakGForce() { _peakGForce.value = PeakGForce() }
 
     fun setPidsEnabled(pids: List<PidDefinition>, enabled: Boolean) {
-        _enabledPids.update { if (enabled) it + pids else it - pids.toSet() }
+        val sets = _liveSensorSets.value
+        val changed = pids.mapTo(mutableSetOf()) { it.id }
+        applySensorSets(sets.edit(if (enabled) sets.enabledIds + changed else sets.enabledIds - changed))
     }
 
     fun enableAllPids() = setPidsEnabled(PidRegistry.all, true)

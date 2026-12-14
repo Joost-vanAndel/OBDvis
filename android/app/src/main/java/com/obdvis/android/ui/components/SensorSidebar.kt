@@ -38,6 +38,7 @@ fun SensorSidebar(
     normalizeChart: Boolean,
     onToggleNormalize: () -> Unit,
     modifier: Modifier = Modifier,
+    setPicker: @Composable (Modifier) -> Unit,
     chart: @Composable (Modifier) -> Unit,
 ) {
     var selecting by rememberSaveable { mutableStateOf(false) }
@@ -53,15 +54,13 @@ fun SensorSidebar(
             }
             Column(Modifier.fillMaxSize().background(Surface).padding(horizontal = AppSpace.sm)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(AppSpace.xs)) {
+                    setPicker(Modifier.weight(1f))
                     TextButton(onClick = { selecting = !selecting }) {
-                        Text(if (selecting) "Done" else "Sensors (${enabledPids.size})")
+                        Column {
+                            Text(if (selecting) "Done" else "Sensors (${enabledPids.size})")
+                            if (rates != null) Text("%.1f Hz total".format(rates.values.sum()), style = MaterialTheme.typography.labelSmall, color = SubText)
+                        }
                         Icon(if (selecting) Icons.Default.ExpandMore else Icons.Default.ExpandLess, null)
-                    }
-                    if (rates == null) {
-                        Text("Last in view", Modifier.weight(1f), style = MaterialTheme.typography.labelSmall, color = SubText)
-                    } else Column(Modifier.weight(1f)) {
-                        Text("Total reads", style = MaterialTheme.typography.labelSmall, color = SubText)
-                        Text("%.1f Hz".format(rates.values.sum()), style = MaterialTheme.typography.labelLarge)
                     }
                     if (!selecting) FilterChip(selected = normalizeChart, onClick = onToggleNormalize,
                         label = { Text("%") }, modifier = Modifier.semantics { contentDescription = "Normalize chart to percent" })

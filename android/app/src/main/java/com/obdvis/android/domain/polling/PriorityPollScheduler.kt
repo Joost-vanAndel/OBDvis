@@ -1,23 +1,43 @@
 package com.obdvis.android.domain.polling
 
+import android.os.SystemClock
 import com.obdvis.android.domain.model.PidDefinition
-import com.obdvis.android.domain.store.SampleStore
 
 /**
- * Chooses the next PID to poll based on priority group and time since last read.
- *
- * Score = (time since last poll in ms) × priority weight.
- * HIGH-group PIDs have weight 4, MEDIUM weight 2, LOW weight 1, so a HIGH PID
- * that was read 500 ms ago outscores a LOW PID that was read 1500 ms ago.
+ * Tracks attempts for one polling loop. A failed read consumes a turn just like a
+ * successful read. Only responses without a usable value start a per-PID cooldown.
  */
-class PriorityPollScheduler(private val store: SampleStore) {
+class PriorityPollScheduler(private val nowMs: () -> Long = SystemClock::elapsedRealtime) {
+
+    private class Attempt(var startedMs: Long, var misses: Int = 0, var retryAtMs: Long = 0)
+
+    private val attempts = mutableMapOf<String, Attempt>()
 
     fun nextPid(candidates: List<PidDefinition>, weightFn: (String) -> Float): PidDefinition? {
-        if (candidates.isEmpty()) return null
-        val now = System.currentTimeMillis()
-        return candidates.maxByOrNull { pid ->
-            val age = now - (store.latestTimestamp(pid.id) ?: 0L)
-            age * weightFn(pid.id)
+        val now = nowMs()
+        val untried = candidates.asSequence().filter { it.id !in attempts }
+            .maxByOrNull { weightFn(it.id) }
+        val next = untried ?: candidates.asSequence()
+            .filter { now >= attempts.getValue(it.id).retryAtMs }
+            .maxByOrNull { (now - attempts.getValue(it.id).startedMs) * weightFn(it.id) }
+            ?: return null
+
+        attempts.getOrPut(next.id) { Attempt(now) }.startedMs = now
+        return next
+    }
+
+    fun recordResponse(pidId: String, hasValue: Boolean) {
+        val attempt = attempts.getValue(pidId)
+        if (hasValue) {
+            attempt.misses = 0
+            attempt.retryAtMs = 0
+        } else {
+            attempt.misses = (attempt.misses + 1).coerceAtMost(RETRY_DELAYS_MS.size)
+            attempt.retryAtMs = nowMs() + RETRY_DELAYS_MS[attempt.misses - 1]
         }
+    }
+
+    private companion object {
+        val RETRY_DELAYS_MS = longArrayOf(2_000, 5_000, 15_000, 60_000, 300_000)
     }
 }

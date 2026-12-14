@@ -3,6 +3,7 @@ package com.obdvis.android.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -19,6 +20,7 @@ import com.obdvis.android.ui.components.LiveTimeWindow
 import com.obdvis.android.ui.components.SensorChart
 import com.obdvis.android.ui.components.SensorSidebar
 import com.obdvis.android.ui.theme.Background
+import com.obdvis.android.ui.theme.SubText
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -86,6 +88,9 @@ private fun RecordingPlot(source: DriveRecording, pids: List<PidDefinition>, onE
         enabledPids = enabled,
         latestValues = lastValues,
         rates = null,
+        setPicker = { modifier ->
+            Text("Last in view", modifier, style = MaterialTheme.typography.labelSmall, color = SubText)
+        },
         onToggle = { pid ->
             selected = ArrayList(if (pid in enabled) selected - pid.id else selected + pid.id)
         },
