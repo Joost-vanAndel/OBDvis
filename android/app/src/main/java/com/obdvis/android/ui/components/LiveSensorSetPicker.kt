@@ -20,6 +20,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import com.obdvis.android.domain.LiveSensorSet
 import com.obdvis.android.domain.LiveSensorSets
 
 private enum class SetDialog { LIST, SAVE_AS, RENAME, DELETE }
@@ -35,15 +36,7 @@ fun LiveSensorSetPicker(
     modifier: Modifier = Modifier,
 ) {
     var dialog by rememberSaveable { mutableStateOf<SetDialog?>(null) }
-    TextButton(onClick = { dialog = SetDialog.LIST }, modifier = modifier) {
-        Column(Modifier.fillMaxWidth()) {
-            Text(if (sets.editedIds == null) "Sensor set" else "Modified set", style = MaterialTheme.typography.labelSmall)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(sets.selected.name, Modifier.weight(1f, fill = false), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Icon(Icons.Default.ArrowDropDown, contentDescription = "Choose sensor set")
-            }
-        }
-    }
+    SensorSetButton(sets.selected.name, sets.editedIds != null, modifier) { dialog = SetDialog.LIST }
 
     if (dialog == SetDialog.LIST) {
         SensorSetList(sets, onDismiss = { dialog = null }, onSelect = {
@@ -106,6 +99,86 @@ private fun SensorSetList(
     onAction: (SetDialog) -> Unit,
     onSaveChanges: () -> Unit,
 ) {
+    SensorSetDialog(sets.choices, sets.selected.id, onDismiss, onSelect,
+        actions = {
+            if (sets.isSavedSet) Box {
+                var actionsOpen by remember { mutableStateOf(false) }
+                IconButton(onClick = { actionsOpen = true }) {
+                    Icon(Icons.Default.MoreVert, contentDescription = "Sensor set actions")
+                }
+                DropdownMenu(actionsOpen, onDismissRequest = { actionsOpen = false }) {
+                    DropdownMenuItem(text = { Text("Rename set") }, onClick = { onAction(SetDialog.RENAME) })
+                    DropdownMenuItem(text = { Text("Delete set") }, onClick = { onAction(SetDialog.DELETE) })
+                }
+            }
+        },
+        footer = {
+            HorizontalDivider()
+            val canSave = sets.enabledPids.isNotEmpty()
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                val tint = if (canSave) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                Row(Modifier.weight(1f)
+                    .clickable(enabled = canSave, role = Role.Button) { onAction(SetDialog.SAVE_AS) }
+                    .heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(24.dp), tint = tint)
+                    Text("Save as new set", color = tint)
+                }
+                if (sets.isSavedSet && sets.editedIds != null) {
+                    TextButton(enabled = canSave, onClick = onSaveChanges) { Text("Save changes") }
+                }
+            }
+        },
+    )
+}
+
+@Composable
+internal fun RecordedSensorSetPicker(
+    choices: List<LiveSensorSet>,
+    selectedId: String,
+    enabled: Set<String>,
+    modifier: Modifier,
+    onSelect: (LiveSensorSet) -> Unit,
+) {
+    var open by rememberSaveable { mutableStateOf(false) }
+    val current = choices.firstOrNull { it.id == selectedId } ?: choices.first()
+    val modified = current.pidIds != enabled
+    SensorSetButton(current.name, modified, modifier) { open = true }
+    if (open) {
+        SensorSetDialog(choices, current.id.takeUnless { modified }, onDismiss = { open = false },
+            onSelect = { id ->
+                open = false
+                onSelect(choices.first { it.id == id })
+            },
+            showCounts = true,
+        )
+    }
+}
+
+@Composable
+private fun SensorSetButton(name: String, modified: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    TextButton(onClick = onClick, modifier = modifier) {
+        Column(Modifier.fillMaxWidth()) {
+            Text(if (!modified) "Sensor set" else "Modified set", style = MaterialTheme.typography.labelSmall)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(name, Modifier.weight(1f, fill = false), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Icon(Icons.Default.ArrowDropDown, contentDescription = "Choose sensor set")
+            }
+        }
+    }
+}
+
+@Composable
+private fun SensorSetDialog(
+    choices: List<LiveSensorSet>,
+    selectedId: String?,
+    onDismiss: () -> Unit,
+    onSelect: (String) -> Unit,
+    showCounts: Boolean = false,
+    actions: @Composable () -> Unit = {},
+    footer: @Composable () -> Unit = {},
+) {
     Dialog(onDismissRequest = onDismiss) {
         Surface(modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp).heightIn(max = 560.dp),
             shape = MaterialTheme.shapes.large, tonalElevation = 6.dp) {
@@ -113,50 +186,31 @@ private fun SensorSetList(
                 Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     Text("Sensor sets", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-                    if (sets.isSavedSet) Box {
-                        var actionsOpen by remember { mutableStateOf(false) }
-                        IconButton(onClick = { actionsOpen = true }) {
-                            Icon(Icons.Default.MoreVert, contentDescription = "Sensor set actions")
-                        }
-                        DropdownMenu(actionsOpen, onDismissRequest = { actionsOpen = false }) {
-                            DropdownMenuItem(text = { Text("Rename set") }, onClick = { onAction(SetDialog.RENAME) })
-                            DropdownMenuItem(text = { Text("Delete set") }, onClick = { onAction(SetDialog.DELETE) })
-                        }
-                    }
+                    actions()
                     IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = "Close") }
                 }
                 HorizontalDivider()
                 LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).selectableGroup()) {
-                    items(sets.choices, key = { it.id }) { set ->
-                        val selected = set.id == sets.selected.id
+                    items(choices, key = { it.id }) { set ->
+                        val selected = set.id == selectedId
+                        val available = set.pidIds.isNotEmpty()
                         Row(Modifier.fillMaxWidth()
-                            .selectable(selected, role = Role.RadioButton, onClick = { onSelect(set.id) })
+                            .selectable(selected, enabled = available, role = Role.RadioButton, onClick = { onSelect(set.id) })
                             .heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
-                                RadioButton(selected = selected, onClick = null)
+                                RadioButton(selected = selected, enabled = available, onClick = null)
                             }
-                            Text(set.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(set.name, Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            if (showCounts) {
+                                Text(if (available) set.pidIds.size.toString() else "Not recorded",
+                                    style = MaterialTheme.typography.labelSmall)
+                            }
                         }
                     }
                 }
-                HorizontalDivider()
-                val canSave = sets.enabledPids.isNotEmpty()
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    val tint = if (canSave) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
-                    Row(Modifier.weight(1f)
-                        .clickable(enabled = canSave, role = Role.Button) { onAction(SetDialog.SAVE_AS) }
-                        .heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(24.dp), tint = tint)
-                        Text("Save as new set", color = tint)
-                    }
-                    if (sets.isSavedSet && sets.editedIds != null) {
-                        TextButton(enabled = canSave, onClick = onSaveChanges) { Text("Save changes") }
-                    }
-                }
+                footer()
             }
         }
     }

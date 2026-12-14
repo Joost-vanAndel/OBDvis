@@ -32,7 +32,7 @@ fun SensorSidebar(
     pids: List<PidDefinition>,
     enabledPids: Set<PidDefinition>,
     latestValues: Map<String, Float>,
-    rates: Map<String, Float>,
+    rates: Map<String, Float>?,
     onToggle: (PidDefinition) -> Unit,
     onSetEnabled: (List<PidDefinition>, Boolean) -> Unit,
     normalizeChart: Boolean,
@@ -58,7 +58,10 @@ fun SensorSidebar(
                     TextButton(onClick = { selecting = !selecting }) {
                         Column {
                             Text(if (selecting) "Done" else "Sensors (${enabledPids.size})")
-                            Text("%.1f Hz total".format(rates.values.sum()), style = MaterialTheme.typography.labelSmall, color = SubText)
+                            Text(
+                                if (rates == null) "Last in view" else "%.1f Hz total".format(rates.values.sum()),
+                                style = MaterialTheme.typography.labelSmall, color = SubText,
+                            )
                         }
                         Icon(if (selecting) Icons.Default.ExpandMore else Icons.Default.ExpandLess, null)
                     }
@@ -68,12 +71,12 @@ fun SensorSidebar(
                 if (selecting) {
                     SensorPicker(pids, enabledPids, latestValues, rates, onToggle, onSetEnabled)
                 } else {
-                    val plotted = remember(pids, enabledPids, latestValues.keys) {
-                        pids.filter { it in enabledPids && it.id in latestValues }
+                    val plotted = remember(pids, enabledPids, latestValues.keys, rates == null) {
+                        pids.filter { it in enabledPids && (rates == null || it.id in latestValues) }
                     }
                     LazyColumn {
                         items(plotted, key = { it.id }) { pid ->
-                            SensorReading(pid, latestValues[pid.id], rates[pid.id])
+                            SensorReading(pid, latestValues[pid.id], rates?.let { it[pid.id] ?: 0f })
                         }
                     }
                 }
@@ -87,7 +90,7 @@ private fun SensorPicker(
     pids: List<PidDefinition>,
     enabledPids: Set<PidDefinition>,
     latestValues: Map<String, Float>,
-    rates: Map<String, Float>,
+    rates: Map<String, Float>?,
     onToggle: (PidDefinition) -> Unit,
     onSetEnabled: (List<PidDefinition>, Boolean) -> Unit,
 ) {
@@ -141,7 +144,7 @@ private fun SensorPicker(
                 Row(Modifier.fillMaxWidth().background(SurfaceVar, MaterialTheme.shapes.small)
                     .toggleable(enabled, role = Role.Checkbox, onValueChange = { onToggle(pid) })
                     .padding(horizontal = AppSpace.xs), verticalAlignment = Alignment.CenterVertically) {
-                    SensorReading(pid, latestValues[pid.id], rates[pid.id], Modifier.weight(1f), showPid = true)
+                    SensorReading(pid, latestValues[pid.id], rates?.let { it[pid.id] ?: 0f }, Modifier.weight(1f), showPid = true)
                     Checkbox(enabled, onCheckedChange = null, modifier = Modifier.padding(start = AppSpace.xs))
                 }
             }
@@ -160,6 +163,6 @@ private fun SensorReading(pid: PidDefinition, value: Float?, rate: Float?, modif
             if (showPid) Text(pid.hex?.let { "PID 0x$it" } ?: "ATRV", style = MaterialTheme.typography.labelSmall, color = SubText)
         }
         Text(value?.let { "%.1f %s".format(it, pid.unit).trimEnd() } ?: "—", style = MaterialTheme.typography.labelMedium)
-        Text("%.1f Hz".format(rate ?: 0f), style = MaterialTheme.typography.labelMedium, color = PrimaryVar)
+        if (rate != null) Text("%.1f Hz".format(rate), style = MaterialTheme.typography.labelMedium, color = PrimaryVar)
     }
 }

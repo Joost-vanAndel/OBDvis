@@ -132,6 +132,7 @@ class MainActivity : ComponentActivity() {
                 postDrive != null -> {
                     val drive = postDrive!!
                     PostDriveScreen(
+                        sensorSets = viewModel.liveSensorSets.collectAsState().value,
                         drive = drive,
                         onDismiss = viewModel::dismissPostDrive,
                         onSearchDtc = this::searchForDtc,
@@ -141,6 +142,7 @@ class MainActivity : ComponentActivity() {
                 selectedSavedDrive != null -> {
                     val savedDrive = selectedSavedDrive!!
                     PostDriveScreen(
+                        sensorSets = viewModel.liveSensorSets.collectAsState().value,
                         drive = savedDrive,
                         title = "Saved Drive",
                         onDismiss = { selectedSavedDrive = null },

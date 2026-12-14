@@ -13,7 +13,10 @@ import java.nio.ByteBuffer
 import java.util.Formatter
 import java.util.Locale
 
-data class RecordedPoint(val seconds: Float, val value: Float)
+data class RecordedPoint(val seconds: Float, val value: Float, val startsSegment: Boolean = false)
+
+// OBS1 and embedded CSV predate explicit polling boundaries.
+internal fun legacyGap(previous: Float, current: Float) = current - previous > 10f
 
 /** Append-only per-drive file. The PID dictionary travels with the data across app upgrades. */
 data class DriveSampleLog(val file: File) {
@@ -22,13 +25,14 @@ data class DriveSampleLog(val file: File) {
         ids: List<String>,
     ) : Closeable {
         private val indices = ids.withIndex().associate { it.value to it.index }
-        private val record = ByteBuffer.allocate(RECORD_BYTES)
+        private val record = ByteBuffer.allocate(Format.OBS2.bytes)
 
         fun append(sample: SensorSample) {
             record.clear()
             record.putFloat(sample.elapsedSeconds)
             record.putShort(indices.getValue(sample.pidId).toShort())
             record.putFloat(sample.value)
+            record.put(if (sample.startsSegment) 1.toByte() else 0.toByte())
             output.write(record.array())
         }
 
@@ -39,7 +43,7 @@ data class DriveSampleLog(val file: File) {
         require(ids.size in 1..65535)
         val header = ByteArrayOutputStream()
         DataOutputStream(header).use { out ->
-            out.writeInt(MAGIC)
+            out.writeInt(Format.OBS2.magic)
             out.writeShort(ids.size)
             ids.forEach(out::writeUTF)
         }
@@ -59,7 +63,7 @@ data class DriveSampleLog(val file: File) {
         val row = StringBuilder()
         val formatter = Formatter(row, Locale.US)
         writer.write("elapsed_s,pid,value\n")
-        scan(0f, Float.POSITIVE_INFINITY) { seconds, pid, value ->
+        scan(0f, Float.POSITIVE_INFINITY) { seconds, pid, value, _ ->
             row.setLength(0)
             formatter.format("%.3f,%s,%.4f\n", seconds, pid, value)
             writer.append(row)
@@ -70,16 +74,22 @@ data class DriveSampleLog(val file: File) {
     /** Process death can leave just the header or a partial first record. */
     internal fun hasCompleteRecord(): Boolean = try {
         file.inputStream().use { stream ->
-            readIds(DataInputStream(stream))
-            stream.channel.size() - stream.channel.position() >= RECORD_BYTES
+            val (format, _) = readHeader(DataInputStream(stream))
+            stream.channel.size() - stream.channel.position() >= format.bytes
         }
     } catch (_: EOFException) {
         false
     }
 
-    private fun readIds(input: DataInputStream): List<String> {
-        if (input.readInt() != MAGIC) throw IOException("Invalid drive recording")
-        return List(input.readUnsignedShort()) { input.readUTF() }
+    private enum class Format(val magic: Int, val bytes: Int) {
+        OBS1(0x4F425331, 10),
+        OBS2(0x4F425332, 11),
+    }
+
+    private fun readHeader(input: DataInputStream): Pair<Format, List<String>> {
+        val magic = input.readInt()
+        val format = Format.entries.firstOrNull { it.magic == magic } ?: throw IOException("Invalid drive recording")
+        return format to List(input.readUnsignedShort()) { input.readUTF() }
     }
 
     /** Keep raw samples at detail zoom, and preserve peaks and endpoints in dense pixel columns. */
@@ -87,46 +97,49 @@ data class DriveSampleLog(val file: File) {
         require(end > start && columns > 0)
         if (pids.isEmpty()) return emptyMap()
         val series = mutableMapOf<String, PlotSeries>()
-        scan(start, end) { seconds, pid, value ->
+        scan(start, end) { seconds, pid, value, boundary ->
             if (pid in pids) {
                 val column = ((seconds - start) / (end - start) * columns).toInt().coerceAtMost(columns - 1)
-                series.getOrPut(pid) { PlotSeries(columns) }.add(column, RecordedPoint(seconds, value))
+                series.getOrPut(pid) { PlotSeries(columns) }.add(column, seconds, value, boundary)
             }
         }
         return series.mapValues { it.value.finish() }
     }
 
+    /** The header lists every possible PID, including sensors that never responded. */
+    internal fun recordedSensors(): Map<String, Float> {
+        val ends = mutableMapOf<String, Float>()
+        scan(0f, Float.POSITIVE_INFINITY) { seconds, pid, _, _ -> ends[pid] = seconds }
+        return ends
+    }
+
     /** Binary search the first record, then stream a snapshot of the complete records in range. */
-    private fun scan(start: Float, end: Float, visit: (Float, String, Float) -> Unit) {
+    private fun scan(start: Float, end: Float, visit: (Float, String, Float, Boolean?) -> Unit) {
         file.inputStream().use { stream ->
             val input = DataInputStream(stream)
-            val ids = readIds(input)
+            val (format, ids) = readHeader(input)
             val channel = stream.channel
             val offset = channel.position()
-            val count = (channel.size() - offset) / RECORD_BYTES
+            val count = (channel.size() - offset) / format.bytes
             var first = 0L
             var upper = count
             while (first < upper && start > 0f) {
                 val middle = first + (upper - first) / 2
-                channel.position(offset + middle * RECORD_BYTES)
+                channel.position(offset + middle * format.bytes)
                 if (input.readFloat() < start) first = middle + 1 else upper = middle
             }
-            channel.position(offset + first * RECORD_BYTES)
+            channel.position(offset + first * format.bytes)
             DataInputStream(stream.buffered()).use { records ->
                 var index = first
                 while (index++ < count) {
                     val seconds = records.readFloat()
                     if (seconds > end) break
-                    val pid = ids[records.readUnsignedShort()]
-                    visit(seconds, pid, records.readFloat())
+                    val pid = ids.getOrNull(records.readUnsignedShort()) ?: throw IOException("Invalid PID index")
+                    val value = records.readFloat()
+                    visit(seconds, pid, value, if (format == Format.OBS2) records.readBoolean() else null)
                 }
             }
         }
-    }
-
-    private companion object {
-        const val MAGIC = 0x4F425331 // OBS1
-        const val RECORD_BYTES = 10
     }
 }
 
@@ -142,9 +155,11 @@ private class PlotSeries(private val columns: Int) {
     private var lowIndex = 0
     private var highIndex = 0
 
-    fun add(nextColumn: Int, point: RecordedPoint) {
+    fun add(nextColumn: Int, seconds: Float, value: Float, boundary: Boolean?) {
+        val interrupted = boundary ?: (count > 0 && legacyGap(last.seconds, seconds))
+        val point = RecordedPoint(seconds, value, interrupted)
         raw?.let { if (it.size < 2 * columns) it.add(point) else raw = null }
-        if (nextColumn != column) {
+        if (nextColumn != column || interrupted) {
             flush()
             first = point
             low = point

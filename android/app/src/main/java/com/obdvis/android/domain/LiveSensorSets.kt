@@ -16,6 +16,11 @@ data class LiveSensorSets(
     val enabledIds = editedIds ?: selected.pidIds
     val enabledPids: Set<PidDefinition> = enabledIds.mapNotNullTo(linkedSetOf(), PidRegistry.byId::get)
 
+    /** Project saved choices onto one drive without editing the Live selection. */
+    fun forRecording(recorded: Set<String>): List<LiveSensorSet> =
+        listOf(LiveSensorSet("recorded", "All recorded", recorded)) +
+            choices.map { it.copy(pidIds = it.pidIds.intersect(recorded)) }
+
     fun select(id: String): LiveSensorSets {
         if (choices.none { it.id == id }) return this
         return copy(selectedId = id, editedIds = null)

@@ -4,6 +4,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LiveSensorSetsTest {
+    @Test fun historyProjectsSavedSetsOntoRecordedSensorsWithoutChangingLive() {
+        val live = LiveSensorSets().edit(setOf("rpm", "speed")).saveAs("City").edit(setOf("load"))
+        val ids = setOf("speed", "monitor_readiness")
+        val choices = live.forRecording(ids)
+        assertEquals(ids, choices.first().pidIds)
+        assertEquals(setOf("speed"), choices.single { it.name == "City" }.pidIds)
+        assertEquals(setOf("speed"), choices.single { it.id == "engine" }.pidIds)
+        assertTrue(choices.single { it.id == "temperatures" }.pidIds.isEmpty())
+        assertEquals(setOf("load"), live.enabledIds)
+        assertEquals(setOf("rpm", "speed"), live.selected.pidIds)
+    }
+
     @Test fun presetsResolveToRegisteredSensorsAndPreserveDefaultSelection() {
         val initial = LiveSensorSets()
         assertEquals(PidRegistry.live.toSet(), initial.enabledPids)

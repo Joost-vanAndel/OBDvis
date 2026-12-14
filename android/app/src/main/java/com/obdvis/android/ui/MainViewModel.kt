@@ -12,6 +12,7 @@ import androidx.lifecycle.viewModelScope
 import com.github.mikephil.charting.data.Entry
 import com.obdvis.android.data.bluetooth.BluetoothSocketStream
 import com.obdvis.android.domain.DemoSession
+import com.obdvis.android.ui.components.SensorEntry
 import com.obdvis.android.domain.LiveSensorSets
 import com.obdvis.android.domain.OBDSession
 import com.obdvis.android.domain.PidRegistry
@@ -469,7 +470,7 @@ class MainViewModel(
         _latestValues.update { it + (sample.pidId to sample.value) }
         _chartData.update { current ->
             val entries = (current[sample.pidId] ?: emptyList()).toMutableList()
-            entries.add(Entry(sample.elapsedSeconds, sample.value))
+            entries.add(SensorEntry(sample.elapsedSeconds, sample.value, sample.startsSegment))
             val cutoff = sample.elapsedSeconds - CHART_HISTORY_SECONDS
             val expired = entries.indexOfFirst { it.x >= cutoff }.coerceAtLeast(0)
             val trim = expired.coerceAtMost((entries.size - MIN_CHART_ENTRIES).coerceAtLeast(0))

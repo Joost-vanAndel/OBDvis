@@ -65,6 +65,66 @@ class DriveSampleLogTest {
         assertNull(store.recoverCheckpoint())
     }
 
+    @Test fun savedPlotUsesActualSensorsAndFullRecordingEvenAfterRecovery() {
+        store.startRecording(1000, listOf("rpm", "speed", "unused")).use { writer ->
+            writer.append(SensorSample("rpm", 0f, 800f))
+            writer.append(SensorSample("speed", 600f, 40f))
+        }
+        log.file.appendBytes(byteArrayOf(0, 0))
+        val summary = PostDriveData(1000, 2000, emptyList(), 0)
+        val recording = DriveRecording(SavedDrive(summary, "", samples = log))
+        assertEquals(setOf("rpm", "speed"), recording.ids)
+        assertEquals(600f, recording.duration, 0f)
+        assertEquals(listOf(RecordedPoint(0f, 800f)), recording.window(0f, 1f, recording.ids, 50)["rpm"])
+        assertTrue(recording.window(1f, 599f, recording.ids, 50).isEmpty())
+    }
+
+    @Test fun embeddedCsvSupportsOutOfOrderRowsAndInclusiveZoom() {
+        val csv = "elapsed_s,pid,value\n2,rpm,900\n0,rpm,800\n1,speed,40\ninvalid\n3,rpm,NaN\n"
+        val recording = DriveRecording(SavedDrive(PostDriveData(1000, 2000, emptyList(), 0), csv))
+        assertEquals(setOf("rpm", "speed"), recording.ids)
+        assertEquals(2f, recording.duration, 0f)
+        val points = recording.window(1f, 2f, setOf("rpm"), 100)
+        assertEquals(mapOf("rpm" to listOf(RecordedPoint(2f, 900f))), points)
+    }
+
+    @Test fun boundariesSurviveDenseColumnsAndDoNotChangeCsv() {
+        store.startRecording(1000, listOf("rpm")).use { writer ->
+            for (i in 0..5) {
+                writer.append(SensorSample("rpm", i.toFloat(), 800f, startsSegment = i == 3))
+            }
+            writer.append(SensorSample("rpm", 60f, 900f))
+        }
+        val points = log.window(0f, 100f, setOf("rpm"), 1).getValue("rpm")
+        assertEquals(listOf(0f, 2f, 3f, 60f), points.map { it.seconds })
+        assertEquals(listOf(3f), points.filter { it.startsSegment }.map { it.seconds })
+        val detail = log.window(2f, 4f, setOf("rpm"), 50).getValue("rpm")
+        assertEquals(listOf(false, true, false), detail.map { it.startsSegment })
+        val csv = ByteArrayOutputStream().also(log::writeCsv).toString("UTF-8").trimEnd().lines()
+        assertEquals(8, csv.size)
+        assertEquals("3.000,rpm,800.0000", csv[4])
+    }
+
+    @Test fun legacyBinaryAndCsvInferGapsBeforeRendering() {
+        log.file.parentFile?.mkdirs()
+        java.io.DataOutputStream(log.file.outputStream()).use { out ->
+            out.writeInt(0x4F425331)
+            out.writeShort(1)
+            out.writeUTF("rpm")
+            for (time in listOf(0f, 10f, 21f)) {
+                out.writeFloat(time)
+                out.writeShort(0)
+                out.writeFloat(800f)
+            }
+        }
+        assertTrue(log.hasCompleteRecord())
+        val binary = log.window(0f, 22f, setOf("rpm"), 1).getValue("rpm")
+        assertEquals(listOf(false, false, true), binary.map { it.startsSegment })
+        val csv = ByteArrayOutputStream().also(log::writeCsv).toString("UTF-8")
+        val drive = DriveRecording(SavedDrive(PostDriveData(1000, 2000, emptyList(), 0), csv))
+        assertEquals(binary, drive.window(0f, 22f, setOf("rpm"), 100).getValue("rpm"))
+    }
+
     @Test fun concurrentExportStopsAtItsStartingRecordCount() {
         store.startRecording(1000, listOf("rpm")).use { writer ->
             repeat(1000) { writer.append(SensorSample("rpm", it.toFloat(), 800f)) }

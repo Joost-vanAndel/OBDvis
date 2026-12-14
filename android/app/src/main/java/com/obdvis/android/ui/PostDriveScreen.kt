@@ -18,6 +18,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
@@ -28,6 +29,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.obdvis.android.domain.LiveSensorSets
 import com.obdvis.android.domain.health.AggregatedFinding
 import com.obdvis.android.domain.health.DtcInfo
 import com.obdvis.android.domain.health.FindingSeverity
@@ -47,8 +49,15 @@ fun PostDriveScreen(
     title: String = "Drive Summary",
     onDelete: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
+    sensorSets: LiveSensorSets = LiveSensorSets(),
 ) {
-    BackHandler(onBack = onDismiss)
+    var viewing by rememberSaveable(drive.id) { mutableStateOf(false) }
+    val scroll = rememberScrollState()
+    BackHandler { if (viewing) viewing = false else onDismiss() }
+    if (viewing) {
+        OBDvisTheme { DriveRecordingScreen(drive, sensorSets, modifier) { viewing = false } }
+        return
+    }
     val data = drive.summary
     val exportCsv = rememberCsvExportAction(drive::writeCsv)
     var showDeleteConfirmation by remember { mutableStateOf(false) }
@@ -83,11 +92,16 @@ fun PostDriveScreen(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(scroll)
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(AppSpace.lg),
             ) {
                 SessionOverviewCard(data)
+                if (drive.hasSamples) {
+                    OutlinedButton(onClick = { viewing = true }, modifier = Modifier.fillMaxWidth()) {
+                        Text("View recorded sensors")
+                    }
+                }
                 PeakValuesCard(data)
                 OperatingStatesCard(data)
                 WarmUpCard(data)

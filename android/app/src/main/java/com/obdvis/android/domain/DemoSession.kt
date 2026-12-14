@@ -49,8 +49,10 @@ class DemoSession(
     }
 
     override fun readings(): Flow<SensorSample> = flow {
+        val continuity = PollingContinuity()
         while (currentCoroutineContext().isActive) {
             val pids = enabledPids()
+            continuity.update(pids)
 
             if (pids.isEmpty()) {
                 delay(200)
@@ -67,7 +69,7 @@ class DemoSession(
                 val value = values[pid.id] ?: continue
                 val now = System.currentTimeMillis()
                 emit(SensorSample(pidId = pid.id, elapsedSeconds = elapsed, value = value,
-                    timestampMs = now, latencyMs = 80))
+                    timestampMs = now, latencyMs = 80, startsSegment = continuity.onReading(pid.id)))
                 delay(80)  // ~10 Hz per PID, mirroring real ELM polling
             }
         }

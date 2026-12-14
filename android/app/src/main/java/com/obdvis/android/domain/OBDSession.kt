@@ -62,12 +62,14 @@ class OBDSession(
 
         val sessionStartNs = System.nanoTime()
         val scheduler = PriorityPollScheduler()
+        val continuity = PollingContinuity()
         var lastVoltagePollMs = 0L
         var consecutiveFailures = 0
 
         while (currentCoroutineContext().isActive) {
             // Re-evaluate each iteration so tab switches take effect immediately.
             val pids = enabledPids().filter { it.id in supportedIds }
+            continuity.update(pids)
 
             // Interleave ATRV voltage reads every VOLTAGE_POLL_INTERVAL_MS.
             // Track the last *attempt* time so a failed read doesn't cause a retry spin.
@@ -122,6 +124,7 @@ class OBDSession(
                     value = value,
                     timestampMs = System.currentTimeMillis(),
                     latencyMs = latency,
+                    startsSegment = continuity.onReading(pid.id),
                 )
             } catch (e: CancellationException) {
                 throw e

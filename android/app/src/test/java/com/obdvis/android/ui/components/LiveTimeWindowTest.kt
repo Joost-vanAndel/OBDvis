@@ -4,6 +4,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LiveTimeWindowTest {
+    @Test fun savedDriveStartsAndResetsToEntireRecording() {
+        val window = LiveTimeWindow(startFull = true)
+        val whole = ChartBounds(0f, 600f, 0f, 600f)
+        assertEquals(whole, window.bounds(0f, 600f))
+        window.release(12f, 20f, 600f, 0f, 600f)
+        assertEquals(ChartBounds(0f, 600f, 12f, 8f), window.bounds(0f, 600f))
+        window.reset()
+        assertEquals(whole, window.bounds(0f, 600f))
+        assertEquals(ChartBounds(0f, 1f, 0f, 1f), window.bounds(0f, 0f))
+    }
+
     @Test fun followsLatestNinetySecondsAndHandlesShortDrives() {
         val window = LiveTimeWindow()
         assertEquals(ChartBounds(0f, 90f, 0f, 90f), window.bounds(5f, 20f))
