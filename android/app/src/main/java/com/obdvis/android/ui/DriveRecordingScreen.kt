@@ -54,8 +54,7 @@ internal fun DriveRecordingScreen(drive: SavedDrive, modifier: Modifier, onBack:
 @Composable
 private fun RecordingPlot(source: DriveRecording, pids: List<PidDefinition>, onError: () -> Unit) {
     var selected by rememberSaveable {
-        val defaults = pids.filter { it.id == "rpm" || it.id == "speed" }.ifEmpty { pids.take(1) }
-        mutableStateOf(ArrayList(defaults.map { it.id }))
+        mutableStateOf(pids.mapTo(ArrayList()) { it.id })
     }
     val enabled = remember(selected, pids) { pids.filterTo(linkedSetOf()) { it.id in selected } }
     var normalize by rememberSaveable { mutableStateOf(true) }
