@@ -3,7 +3,6 @@ package com.obdvis.android.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -20,13 +19,15 @@ import com.obdvis.android.ui.components.LiveTimeWindow
 import com.obdvis.android.ui.components.SensorChart
 import com.obdvis.android.ui.components.SensorSidebar
 import com.obdvis.android.ui.theme.Background
-import com.obdvis.android.ui.theme.SubText
+import com.obdvis.android.domain.LiveSensorSets
+import com.obdvis.android.ui.components.SensorEntry
+import com.obdvis.android.ui.components.RecordedSensorSetPicker
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 @Composable
-internal fun DriveRecordingScreen(drive: SavedDrive, modifier: Modifier, onBack: () -> Unit) {
+internal fun DriveRecordingScreen(drive: SavedDrive, sensorSets: LiveSensorSets, modifier: Modifier, onBack: () -> Unit) {
     var recording by remember(drive.id) { mutableStateOf<DriveRecording?>(null) }
     var failed by remember(drive.id) { mutableStateOf(false) }
     LaunchedEffect(drive.id) {
@@ -45,17 +46,17 @@ internal fun DriveRecordingScreen(drive: SavedDrive, modifier: Modifier, onBack:
                 failed -> Text("Couldn’t read this recording.")
                 source == null -> CircularProgressIndicator()
                 pids.isEmpty() -> Text("No recorded sensors available.")
-                else -> RecordingPlot(source, pids) { failed = true }
+                else -> RecordingPlot(source, pids, sensorSets) { failed = true }
             }
         }
     }
 }
 
 @Composable
-private fun RecordingPlot(source: DriveRecording, pids: List<PidDefinition>, onError: () -> Unit) {
-    var selected by rememberSaveable {
-        mutableStateOf(pids.mapTo(ArrayList()) { it.id })
-    }
+private fun RecordingPlot(source: DriveRecording, pids: List<PidDefinition>, sensorSets: LiveSensorSets, onError: () -> Unit) {
+    val choices = remember(pids, sensorSets) { sensorSets.forRecording(pids.mapTo(linkedSetOf()) { it.id }) }
+    var selectedId by rememberSaveable { mutableStateOf(choices.first().id) }
+    var selected by rememberSaveable { mutableStateOf(ArrayList(choices.first().pidIds)) }
     val enabled = remember(selected, pids) { pids.filterTo(linkedSetOf()) { it.id in selected } }
     var normalize by rememberSaveable { mutableStateOf(true) }
     val window = remember(source) { LiveTimeWindow(startFull = true) }
@@ -71,7 +72,7 @@ private fun RecordingPlot(source: DriveRecording, pids: List<PidDefinition>, onE
         try {
             loaded = withContext(Dispatchers.IO) {
                 source.window(visible.left, visible.left + visible.width, sensors.keys, width)
-                    .mapValues { (id, points) -> points.map { Entry(it.seconds, it.value, sensors[id]) } }
+                    .mapValues { (id, points) -> points.map { SensorEntry(it.seconds, it.value, it.startsSegment, sensors[id]) } }
             }
         } catch (_: IOException) {
             onError()
@@ -88,7 +89,10 @@ private fun RecordingPlot(source: DriveRecording, pids: List<PidDefinition>, onE
         latestValues = lastValues,
         rates = null,
         setPicker = { modifier ->
-            Text("Last in view", modifier, style = MaterialTheme.typography.labelSmall, color = SubText)
+            RecordedSensorSetPicker(choices, selectedId, selected.toSet(), modifier) { set ->
+                selectedId = set.id
+                selected = ArrayList(set.pidIds)
+            }
         },
         onToggle = { pid ->
             selected = ArrayList(if (pid in enabled) selected - pid.id else selected + pid.id)

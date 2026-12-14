@@ -38,8 +38,11 @@ The captures below show the earlier UI.
   to inspect the whole drive. Tap the corner reset icon to follow the latest 90 seconds. CSV
   export includes every recorded reading, including during long drives.
 - Open **View recorded sensors** from a drive summary to explore the full recording.
-  All recorded sensors start selected. Use **Sensors** to narrow the selection,
-  pinch to zoom, and tap a point for its time and raw value.
+  All recorded sensors start selected. Choose a built-in or saved Live sensor set
+  to show its recorded sensors, or use **Sensors** to customize the selection.
+  Pinch to zoom and tap a point for its time and raw value.
+  Both charts leave gaps when polling a sensor stops and resumes. For older
+  recordings, gaps are inferred when readings are more than 10 seconds apart.
   The reset button restores the whole drive. Selections leave your Live settings unchanged.
 - Bluetooth ELM327 connection flow, a built-in demo mode, and read-only Android Auto views
   for key sensors and health findings.

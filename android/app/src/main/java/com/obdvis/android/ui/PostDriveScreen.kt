@@ -29,6 +29,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.obdvis.android.domain.LiveSensorSets
 import com.obdvis.android.domain.health.AggregatedFinding
 import com.obdvis.android.domain.health.DtcInfo
 import com.obdvis.android.domain.health.FindingSeverity
@@ -48,12 +49,13 @@ fun PostDriveScreen(
     title: String = "Drive Summary",
     onDelete: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
+    sensorSets: LiveSensorSets = LiveSensorSets(),
 ) {
     var viewing by rememberSaveable(drive.id) { mutableStateOf(false) }
     val scroll = rememberScrollState()
     BackHandler { if (viewing) viewing = false else onDismiss() }
     if (viewing) {
-        OBDvisTheme { DriveRecordingScreen(drive, modifier) { viewing = false } }
+        OBDvisTheme { DriveRecordingScreen(drive, sensorSets, modifier) { viewing = false } }
         return
     }
     val data = drive.summary

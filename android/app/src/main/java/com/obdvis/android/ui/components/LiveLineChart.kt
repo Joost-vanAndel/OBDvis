@@ -38,6 +38,25 @@ import com.obdvis.android.ui.theme.SubText
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+internal class SensorEntry(
+    seconds: Float,
+    value: Float,
+    val startsSegment: Boolean,
+    pid: PidDefinition? = null,
+) : Entry(seconds, value, pid)
+
+/** Keep the common uninterrupted case allocation-free. Split before normalization. */
+internal inline fun List<Entry>.forEachSegment(draw: (List<Entry>) -> Unit) {
+    var start = 0
+    for (i in 1 until size) {
+        if ((this[i] as? SensorEntry)?.startsSegment == true) {
+            draw(subList(start, i))
+            start = i
+        }
+    }
+    if (isNotEmpty()) draw(if (start == 0) this else subList(start, size))
+}
+
 @Composable
 fun LiveLineChart(
     chartData: Map<String, List<Entry>>,
@@ -66,7 +85,7 @@ fun LiveLineChart(
         val ids = enabledPids.mapTo(mutableSetOf()) { it.id }
         suspend fun load(left: Float, right: Float) = withContext(Dispatchers.IO) {
             recording.window(left, right, ids, columns).mapValues { (_, points) ->
-                points.map { Entry(it.seconds, it.value) }
+                points.map { SensorEntry(it.seconds, it.value, it.startsSegment) }
             }
         }
         if (window.entireDrive) {
@@ -263,19 +282,19 @@ private class LiveChartView(context: Context, private val saved: Boolean) : Line
         val sets = mutableListOf<ILineDataSet>()
         for (pid in PidRegistry.all) {
             if (pid !in selected) continue
-            val segment = samples[pid.id].orEmpty()
-            if (segment.isEmpty()) continue
-            val points = if (normalized) segment.map { raw ->
-                val percent = (raw.y - pid.min) / (pid.max - pid.min) * 100f
-                if (saved) Entry(raw.x, percent, raw) else Entry(raw.x, percent)
-            } else segment
-            sets += LineDataSet(points, pid.name).apply {
-                color = pid.color.toArgb()
-                setDrawCircles(points.size == 1)
-                setCircleColor(pid.color.toArgb())
-                setDrawValues(false)
-                lineWidth = 2f
-                highLightColor = pid.color.copy(alpha = 0.5f).toArgb()
+            samples[pid.id].orEmpty().forEachSegment { segment ->
+                val points = if (normalized) segment.map { raw ->
+                    val percent = (raw.y - pid.min) / (pid.max - pid.min) * 100f
+                    if (saved) Entry(raw.x, percent, raw) else Entry(raw.x, percent)
+                } else segment
+                sets += LineDataSet(points, pid.name).apply {
+                    color = pid.color.toArgb()
+                    setDrawCircles(points.size == 1)
+                    setCircleColor(pid.color.toArgb())
+                    setDrawValues(false)
+                    lineWidth = 2f
+                    highLightColor = pid.color.copy(alpha = 0.5f).toArgb()
+                }
             }
         }
         if (sets.isEmpty()) {

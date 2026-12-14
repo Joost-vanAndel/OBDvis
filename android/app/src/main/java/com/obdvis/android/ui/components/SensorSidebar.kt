@@ -58,7 +58,10 @@ fun SensorSidebar(
                     TextButton(onClick = { selecting = !selecting }) {
                         Column {
                             Text(if (selecting) "Done" else "Sensors (${enabledPids.size})")
-                            if (rates != null) Text("%.1f Hz total".format(rates.values.sum()), style = MaterialTheme.typography.labelSmall, color = SubText)
+                            Text(
+                                if (rates == null) "Last in view" else "%.1f Hz total".format(rates.values.sum()),
+                                style = MaterialTheme.typography.labelSmall, color = SubText,
+                            )
                         }
                         Icon(if (selecting) Icons.Default.ExpandMore else Icons.Default.ExpandLess, null)
                     }

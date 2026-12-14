@@ -8,4 +8,6 @@ data class SensorSample(
     val timestampMs: Long = System.currentTimeMillis(),
     /** Time spent waiting for the ECU response, in milliseconds. */
     val latencyMs: Long = 0,
+    /** First reading after this PID was removed from polling and then enabled again. */
+    val startsSegment: Boolean = false,
 )

@@ -88,6 +88,43 @@ class DriveSampleLogTest {
         assertEquals(mapOf("rpm" to listOf(RecordedPoint(2f, 900f))), points)
     }
 
+    @Test fun boundariesSurviveDenseColumnsAndDoNotChangeCsv() {
+        store.startRecording(1000, listOf("rpm")).use { writer ->
+            for (i in 0..5) {
+                writer.append(SensorSample("rpm", i.toFloat(), 800f, startsSegment = i == 3))
+            }
+            writer.append(SensorSample("rpm", 60f, 900f))
+        }
+        val points = log.window(0f, 100f, setOf("rpm"), 1).getValue("rpm")
+        assertEquals(listOf(0f, 2f, 3f, 60f), points.map { it.seconds })
+        assertEquals(listOf(3f), points.filter { it.startsSegment }.map { it.seconds })
+        val detail = log.window(2f, 4f, setOf("rpm"), 50).getValue("rpm")
+        assertEquals(listOf(false, true, false), detail.map { it.startsSegment })
+        val csv = ByteArrayOutputStream().also(log::writeCsv).toString("UTF-8").trimEnd().lines()
+        assertEquals(8, csv.size)
+        assertEquals("3.000,rpm,800.0000", csv[4])
+    }
+
+    @Test fun legacyBinaryAndCsvInferGapsBeforeRendering() {
+        log.file.parentFile?.mkdirs()
+        java.io.DataOutputStream(log.file.outputStream()).use { out ->
+            out.writeInt(0x4F425331)
+            out.writeShort(1)
+            out.writeUTF("rpm")
+            for (time in listOf(0f, 10f, 21f)) {
+                out.writeFloat(time)
+                out.writeShort(0)
+                out.writeFloat(800f)
+            }
+        }
+        assertTrue(log.hasCompleteRecord())
+        val binary = log.window(0f, 22f, setOf("rpm"), 1).getValue("rpm")
+        assertEquals(listOf(false, false, true), binary.map { it.startsSegment })
+        val csv = ByteArrayOutputStream().also(log::writeCsv).toString("UTF-8")
+        val drive = DriveRecording(SavedDrive(PostDriveData(1000, 2000, emptyList(), 0), csv))
+        assertEquals(binary, drive.window(0f, 22f, setOf("rpm"), 100).getValue("rpm"))
+    }
+
     @Test fun concurrentExportStopsAtItsStartingRecordCount() {
         store.startRecording(1000, listOf("rpm")).use { writer ->
             repeat(1000) { writer.append(SensorSample("rpm", it.toFloat(), 800f)) }

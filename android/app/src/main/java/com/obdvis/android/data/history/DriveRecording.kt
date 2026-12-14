@@ -28,7 +28,14 @@ internal class DriveRecording(drive: SavedDrive) {
             if (seconds < 0f || !seconds.isFinite() || !value.isFinite()) continue
             series.getOrPut(fields[1]) { mutableListOf() }.add(RecordedPoint(seconds, value))
         }
-        series.values.forEach { points -> points.sortBy { it.seconds } }
+        for (points in series.values) {
+            points.sortBy { it.seconds }
+            for (i in 1 until points.size) {
+                if (legacyGap(points[i - 1].seconds, points[i].seconds)) {
+                    points[i] = points[i].copy(startsSegment = true)
+                }
+            }
+        }
         return series
     }
 }
