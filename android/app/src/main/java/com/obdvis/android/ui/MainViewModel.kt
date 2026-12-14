@@ -103,7 +103,6 @@ class MainViewModel(
 
     private val _pairedDevices = MutableStateFlow<List<BluetoothDeviceInfo>>(emptyList())
     val pairedDevices: StateFlow<List<BluetoothDeviceInfo>> = _pairedDevices.asStateFlow()
-    private var devicePickerOpened = false
 
     private val _liveSensorSets = MutableStateFlow(appSettings?.liveSensorSets ?: LiveSensorSets())
     val liveSensorSets = _liveSensorSets.asStateFlow()
@@ -216,26 +215,19 @@ class MainViewModel(
     private var sessionStartElapsedMs = 0L
     private var lastCapturedSessionStartMs: Long? = null
 
-    fun onDevicePickerOpened(context: Context) {
-        loadPairedDevices(context)
-        if (devicePickerOpened) return
-        devicePickerOpened = true
-        if (_connectionState.value != ConnectionState.Disconnected) return
-        val address = appSettings?.lastAdapterAddress ?: return
-        _pairedDevices.value.firstOrNull { it.address == address }?.let(::connect)
-    }
-
     @SuppressLint("MissingPermission")
     fun loadPairedDevices(context: Context) {
         val adapter = (context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager)
             .adapter
+        val lastAddress = appSettings?.lastAdapterAddress
         _pairedDevices.value = adapter?.bondedDevices.orEmpty().map { device ->
             BluetoothDeviceInfo(
                 name = device.name ?: device.address,
                 address = device.address,
                 device = device,
+                isLastAdapter = device.address == lastAddress,
             )
-        }
+        }.sortedByDescending { it.isLastAdapter }
     }
 
     private fun startBackgroundChecks(skipSettle: Boolean = false) {

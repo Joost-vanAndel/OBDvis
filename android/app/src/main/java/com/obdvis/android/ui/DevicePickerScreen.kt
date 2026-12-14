@@ -1,6 +1,7 @@
 /* Hallmark · modern-minimal · grouped list · design-system: design.md */
 package com.obdvis.android.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -13,6 +14,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -28,7 +30,7 @@ fun DevicePickerScreen(viewModel: MainViewModel, historyCount: Int, onOpenHistor
     val context = LocalContext.current
     val devices by viewModel.pairedDevices.collectAsState()
     val connectionState by viewModel.connectionState.collectAsState()
-    LaunchedEffect(viewModel) { viewModel.onDevicePickerOpened(context) }
+    LaunchedEffect(viewModel) { viewModel.loadPairedDevices(context) }
 
     DevicePickerContent(devices, connectionState, historyCount, onOpenHistory,
         viewModel::connect, viewModel::startDemo, viewModel::disconnect,
@@ -82,7 +84,7 @@ internal fun DevicePickerContent(
                     Column(Modifier.padding(vertical = AppSpace.md), verticalArrangement = Arrangement.spacedBy(AppSpace.sm)) {
                         Text("Connect your vehicle", style = MaterialTheme.typography.headlineMedium)
                         Text("Select your paired ELM327 Bluetooth adapter.", style = MaterialTheme.typography.bodyLarge, color = SubText)
-                        Text("Pair your adapter in Android Settings, then tap Refresh. After the first reading, OBDvis remembers it for the next launch.",
+                        Text("Pair your adapter in Android Settings, then tap Refresh.",
                             style = MaterialTheme.typography.bodySmall, color = DimText)
                     }
                 }
@@ -133,11 +135,18 @@ internal fun DevicePickerContent(
 
 @Composable
 private fun DeviceRow(info: BluetoothDeviceInfo, enabled: Boolean, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 80.dp).clickable(enabled = enabled, onClick = onClick)
-        .padding(vertical = AppSpace.md), verticalAlignment = Alignment.CenterVertically,
+    val highlight = if (info.isLastAdapter) {
+        Modifier.clip(MaterialTheme.shapes.medium).background(PrimaryContainer)
+    } else Modifier
+    Row(Modifier.fillMaxWidth().heightIn(min = 80.dp).then(highlight)
+        .clickable(enabled = enabled, onClick = onClick)
+        .padding(horizontal = AppSpace.sm, vertical = AppSpace.md), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(AppSpace.md)) {
         Icon(Icons.Default.Bluetooth, null, tint = Primary, modifier = Modifier.size(24.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(AppSpace.xxs)) {
+            if (info.isLastAdapter) {
+                Text("Last used", style = MaterialTheme.typography.labelMedium, color = PrimaryVar)
+            }
             Text(info.name, style = MaterialTheme.typography.titleSmall, color = OnSurface)
             Text(info.address, style = MaterialTheme.typography.bodySmall, color = SubText)
         }
