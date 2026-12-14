@@ -373,7 +373,7 @@ class MainViewModel(
                 }
 
                 val socketStream = BluetoothSocketStream(btSocket)
-                val session = OBDSession(socketStream, ::pidsForActiveTab, ::currentWeightFn, sampleStore)
+                val session = OBDSession(socketStream, ::pidsForActiveTab, ::currentWeightFn)
                 synchronized(this@MainViewModel) {
                     if (generation != sessionGeneration) return@launch
                     stream = socketStream
