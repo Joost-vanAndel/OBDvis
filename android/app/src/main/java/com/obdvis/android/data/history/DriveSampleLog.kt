@@ -96,6 +96,13 @@ data class DriveSampleLog(val file: File) {
         return series.mapValues { it.value.finish() }
     }
 
+    /** The header lists every possible PID, including sensors that never responded. */
+    internal fun recordedSensors(): Map<String, Float> {
+        val ends = mutableMapOf<String, Float>()
+        scan(0f, Float.POSITIVE_INFINITY) { seconds, pid, _ -> ends[pid] = seconds }
+        return ends
+    }
+
     /** Binary search the first record, then stream a snapshot of the complete records in range. */
     private fun scan(start: Float, end: Float, visit: (Float, String, Float) -> Unit) {
         file.inputStream().use { stream ->
@@ -117,7 +124,7 @@ data class DriveSampleLog(val file: File) {
                 while (index++ < count) {
                     val seconds = records.readFloat()
                     if (seconds > end) break
-                    val pid = ids[records.readUnsignedShort()]
+                    val pid = ids.getOrNull(records.readUnsignedShort()) ?: throw IOException("Invalid PID index")
                     visit(seconds, pid, records.readFloat())
                 }
             }

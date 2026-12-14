@@ -18,6 +18,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
@@ -48,7 +49,13 @@ fun PostDriveScreen(
     onDelete: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
-    BackHandler(onBack = onDismiss)
+    var viewing by rememberSaveable(drive.id) { mutableStateOf(false) }
+    val scroll = rememberScrollState()
+    BackHandler { if (viewing) viewing = false else onDismiss() }
+    if (viewing) {
+        OBDvisTheme { DriveRecordingScreen(drive, modifier) { viewing = false } }
+        return
+    }
     val data = drive.summary
     val exportCsv = rememberCsvExportAction(drive::writeCsv)
     var showDeleteConfirmation by remember { mutableStateOf(false) }
@@ -83,11 +90,16 @@ fun PostDriveScreen(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(scroll)
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(AppSpace.lg),
             ) {
                 SessionOverviewCard(data)
+                if (drive.hasSamples) {
+                    OutlinedButton(onClick = { viewing = true }, modifier = Modifier.fillMaxWidth()) {
+                        Text("View recorded sensors")
+                    }
+                }
                 PeakValuesCard(data)
                 OperatingStatesCard(data)
                 WarmUpCard(data)

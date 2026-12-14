@@ -3,7 +3,13 @@ package com.obdvis.android.ui.components
 import android.content.Context
 import android.graphics.Matrix
 import android.view.MotionEvent
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Text
+import androidx.compose.ui.unit.dp
+import com.github.mikephil.charting.highlight.Highlight
+import com.github.mikephil.charting.listener.OnChartValueSelectedListener
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Refresh
@@ -92,10 +98,39 @@ fun LiveLineChart(
         }
     }
 
+    SensorChart(
+        displayed, enabledPids, normalize, bounds, modifier,
+        onResize = { columns = it },
+        onGestureEnd = { left, right, end, initialLeft, initialRight ->
+            window.release(left, right, end, initialLeft, initialRight)
+            revision++
+        },
+        showReset = !window.following || bounds.width != 90f,
+        onReset = {
+            window.reset()
+            revision++
+        },
+    )
+}
+
+@Composable
+internal fun SensorChart(
+    displayed: Map<String, List<Entry>>,
+    enabledPids: Set<PidDefinition>,
+    normalize: Boolean,
+    bounds: ChartBounds,
+    modifier: Modifier,
+    onResize: (Int) -> Unit,
+    onGestureEnd: (Float, Float, Float, Float, Float) -> Unit,
+    showReset: Boolean,
+    onReset: () -> Unit,
+    saved: Boolean = false,
+) {
+    var inspected by remember(if (saved) displayed else null, if (saved) bounds else null, normalize, enabledPids) { mutableStateOf<String?>(null) }
     Box(modifier) {
         AndroidView(
             factory = { context ->
-                LiveChartView(context).apply {
+                LiveChartView(context, saved).apply {
                     isDragDecelerationEnabled = false
                     setBackgroundColor(Background.toArgb())
                     setDrawGridBackground(false)
@@ -142,30 +177,41 @@ fun LiveLineChart(
                 }
             },
             update = { chart ->
-                chart.onGestureEnd = { left, right, end, initialLeft, initialRight ->
-                    window.release(left, right, end, initialLeft, initialRight)
-                    revision++
+                chart.onGestureEnd = onGestureEnd
+                if (saved) {
+                    chart.setOnChartValueSelectedListener(object : OnChartValueSelectedListener {
+                        override fun onNothingSelected() { inspected = null }
+
+                        override fun onValueSelected(e: Entry, h: Highlight) {
+                            val raw = e.data as? Entry ?: e
+                            val pid = raw.data as? PidDefinition ?: return
+                            val minutes = raw.x.toInt() / 60
+                            inspected = "%d:%06.3f  ·  %s  %s %s".format(
+                                minutes, raw.x % 60f, pid.name, raw.y, pid.unit,
+                            )
+                        }
+                    })
                 }
                 chart.bind(displayed, enabledPids, normalize, bounds)
             },
-            modifier = Modifier.fillMaxSize().onSizeChanged { columns = it.width.coerceAtLeast(1) },
+            modifier = Modifier.fillMaxSize().onSizeChanged { if (it.width > 0) onResize(it.width) },
         )
-        if (!window.following || bounds.width != 90f) {
+        inspected?.let {
+            Text(it, Modifier.padding(end = 48.dp).background(Background.copy(alpha = 0.9f)).padding(6.dp))
+        }
+        if (showReset) {
             IconButton(
-                onClick = {
-                    window.reset()
-                    revision++
-                },
+                onClick = onReset,
                 modifier = Modifier.align(Alignment.TopEnd),
                 colors = IconButtonDefaults.iconButtonColors(containerColor = Background.copy(alpha = 0.85f)),
             ) {
-                Icon(Icons.Default.Refresh, contentDescription = "Reset chart to latest 90 seconds")
+                Icon(Icons.Default.Refresh, contentDescription = if (saved) "Show entire drive" else "Reset chart to latest 90 seconds")
             }
         }
     }
 }
 
-private class LiveChartView(context: Context) : LineChart(context) {
+private class LiveChartView(context: Context, private val saved: Boolean) : LineChart(context) {
     var onGestureEnd: (Float, Float, Float, Float, Float) -> Unit = { _, _, _, _, _ -> }
     private var touching = false
     private var gestureLeft = 0f
@@ -178,6 +224,7 @@ private class LiveChartView(context: Context) : LineChart(context) {
     fun bind(values: Map<String, List<Entry>>, pids: Set<PidDefinition>, normalize: Boolean, viewport: ChartBounds) {
         if (samples === values && selected == pids && normalized == normalize && bounds == viewport) return
         val dataChanged = samples !== values || selected != pids || normalized != normalize
+        if (saved) highlightValues(null)
         samples = values
         selected = pids
         normalized = normalize
@@ -218,7 +265,10 @@ private class LiveChartView(context: Context) : LineChart(context) {
             if (pid !in selected) continue
             val segment = samples[pid.id].orEmpty()
             if (segment.isEmpty()) continue
-            val points = if (normalized) segment.map { Entry(it.x, (it.y - pid.min) / (pid.max - pid.min) * 100f) } else segment
+            val points = if (normalized) segment.map { raw ->
+                val percent = (raw.y - pid.min) / (pid.max - pid.min) * 100f
+                if (saved) Entry(raw.x, percent, raw) else Entry(raw.x, percent)
+            } else segment
             sets += LineDataSet(points, pid.name).apply {
                 color = pid.color.toArgb()
                 setDrawCircles(points.size == 1)
@@ -229,7 +279,7 @@ private class LiveChartView(context: Context) : LineChart(context) {
             }
         }
         if (sets.isEmpty()) {
-            setNoDataText(if (selected.isEmpty()) "Choose sensors to start plotting" else "Waiting for selected sensor data…")
+            setNoDataText(if (selected.isEmpty()) "Choose sensors to start plotting" else if (saved) "No readings in this interval" else "Waiting for selected sensor data…")
             clear()
             return
         }

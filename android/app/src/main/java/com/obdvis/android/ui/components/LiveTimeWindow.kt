@@ -5,15 +5,15 @@ import kotlin.math.abs
 internal data class ChartBounds(val minimum: Float, val maximum: Float, val left: Float, val width: Float)
 
 /** Horizontal bounds in elapsed seconds, independent of chart pixels and incoming samples. */
-internal class LiveTimeWindow {
+internal class LiveTimeWindow(private val startFull: Boolean = false) {
     private var pinnedLeft: Float? = null
     private var width = DEFAULT_WIDTH
-    var entireDrive = false
+    var entireDrive = startFull
         private set
     val following get() = pinnedLeft == null && !entireDrive
 
     fun reset() {
-        entireDrive = false
+        entireDrive = startFull
         pinnedLeft = null
         width = DEFAULT_WIDTH
     }
