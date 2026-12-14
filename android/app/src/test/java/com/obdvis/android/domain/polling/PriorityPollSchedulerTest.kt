@@ -1,117 +1,80 @@
 package com.obdvis.android.domain.polling
 
-import androidx.compose.ui.graphics.Color
+import com.obdvis.android.domain.PidRegistry
 import com.obdvis.android.domain.model.PidDefinition
-import com.obdvis.android.domain.model.SensorSample
-import com.obdvis.android.domain.store.SampleStore
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PriorityPollSchedulerTest {
 
-    private fun pid(id: String) = PidDefinition(
-        id = id,
-        hex = "0C",
-        name = id,
-        unit = "",
-        min = 0f,
-        max = 100f,
-        color = Color(0xFF000000.toInt()),
-        formula = { 0f },
-    )
+    private var nowMs = 0L
+    private val scheduler = PriorityPollScheduler { nowMs }
+    private val rpm = PidRegistry.all.single { it.id == "rpm" }
+    private val speed = PidRegistry.all.single { it.id == "speed" }
+    private val baro = PidRegistry.all.single { it.id == "baro" }
+    private val equalWeight = { _: String -> 1f }
 
-    private fun SampleStore.addAt(pidId: String, ageMs: Long) {
-        add(SensorSample(
-            pidId = pidId,
-            elapsedSeconds = 0f,
-            value = 0f,
-            timestampMs = System.currentTimeMillis() - ageMs,
-        ))
+    private fun next(vararg pids: PidDefinition) = scheduler.nextPid(pids.toList(), equalWeight)
+
+    @Test
+    fun `empty selection yields no command`() {
+        assertNull(next())
     }
 
     @Test
-    fun `nextPid returns null for empty candidate list`() {
-        val store = SampleStore()
-        val scheduler = PriorityPollScheduler(store)
-        assertNull(scheduler.nextPid(emptyList()) { 1f })
+    fun `untried PIDs get a turn in priority order even if the previous send threw`() {
+        val pids = listOf(baro, rpm)
+        assertEquals(rpm, scheduler.nextPid(pids, PidPriorityGroups::overviewWeightOf))
+        nowMs += 600 // no response to the first command
+        assertEquals(baro, scheduler.nextPid(pids, PidPriorityGroups::overviewWeightOf))
     }
 
     @Test
-    fun `nextPid returns the only candidate when list has one element`() {
-        val store = SampleStore()
-        val scheduler = PriorityPollScheduler(store)
-        val p = pid("rpm")
-        assertEquals(p, scheduler.nextPid(listOf(p)) { 1f })
+    fun `each selection uses current candidates and weights with age since attempt`() {
+        assertEquals(baro, next(baro))
+        nowMs = 1_000
+        assertEquals(rpm, next(rpm))
+        nowMs = 1_500 // RPM score 500 * 4 beats baro score 1500 * 1
+        val pids = listOf(baro, rpm)
+        assertEquals(rpm, scheduler.nextPid(pids, PidPriorityGroups::overviewWeightOf))
+        nowMs = 1_600 // RPM score 100 * 4 loses to baro score 1600 * 1
+        assertEquals(baro, scheduler.nextPid(pids, PidPriorityGroups::overviewWeightOf))
+        assertEquals(speed, next(speed))
     }
 
     @Test
-    fun `nextPid never-polled pid wins over recently polled same-weight pid`() {
-        val store = SampleStore()
-        store.addAt("speed", ageMs = 100)
-        val scheduler = PriorityPollScheduler(store)
-
-        val rpm = pid("rpm")    // never polled → age = now (very large score)
-        val speed = pid("speed") // polled 100ms ago
-        val weight = { _: String -> 1f }
-
-        assertEquals(rpm, scheduler.nextPid(listOf(rpm, speed), weight))
+    fun `RPM and speed keep updating while another PID returns no data`() {
+        val pids = listOf(baro, rpm, speed)
+        val attempted = mutableListOf<PidDefinition>()
+        repeat(40) {
+            val pid = requireNotNull(scheduler.nextPid(pids, equalWeight))
+            attempted += pid
+            nowMs += 250 // Four commands per second for ten seconds.
+            scheduler.recordResponse(pid.id, hasValue = pid != baro)
+        }
+        assertEquals(3, attempted.count { it == baro })
+        for (window in attempted.chunked(4)) {
+            assertTrue(rpm in window && speed in window)
+        }
     }
 
     @Test
-    fun `nextPid higher weight wins over lower weight with same age`() {
-        val store = SampleStore()
-        store.addAt("rpm", ageMs = 1_000)
-        store.addAt("baro", ageMs = 1_000)
-        val scheduler = PriorityPollScheduler(store)
-
-        val rpm = pid("rpm")   // weight 4 → score = 1000 * 4 = 4000
-        val baro = pid("baro") // weight 1 → score = 1000 * 1 = 1000
-
-        val weight = PidPriorityGroups::overviewWeightOf
-        // rpm is in OVERVIEW_HIGH (weight 4), baro is default (weight 1)
-        assertEquals(rpm, scheduler.nextPid(listOf(rpm, baro), weight))
-    }
-
-    @Test
-    fun `nextPid older age wins when weights are equal`() {
-        val store = SampleStore()
-        store.addAt("baro", ageMs = 500)
-        store.addAt("ambient_temp", ageMs = 2_000)
-        val scheduler = PriorityPollScheduler(store)
-
-        val baro = pid("baro")         // weight 1, age 500ms → score 500
-        val ambient = pid("ambient_temp") // weight 1, age 2000ms → score 2000
-        val weight = { _: String -> 1f }
-
-        assertEquals(ambient, scheduler.nextPid(listOf(baro, ambient), weight))
-    }
-
-    @Test
-    fun `nextPid high-weight recent pid beats low-weight old pid when score is higher`() {
-        val store = SampleStore()
-        store.addAt("rpm", ageMs = 500)    // weight 4, score = 2000
-        store.addAt("baro", ageMs = 1_500) // weight 1, score = 1500
-        val scheduler = PriorityPollScheduler(store)
-
-        val rpm = pid("rpm")
-        val baro = pid("baro")
-        val weight = PidPriorityGroups::overviewWeightOf
-
-        assertEquals(rpm, scheduler.nextPid(listOf(rpm, baro), weight))
-    }
-
-    @Test
-    fun `nextPid low-weight old pid beats high-weight recent pid when score is higher`() {
-        val store = SampleStore()
-        store.addAt("rpm", ageMs = 100)     // weight 4, score = 400
-        store.addAt("baro", ageMs = 5_000)  // weight 1, score = 5000
-        val scheduler = PriorityPollScheduler(store)
-
-        val rpm = pid("rpm")
-        val baro = pid("baro")
-        val weight = PidPriorityGroups::overviewWeightOf
-
-        assertEquals(baro, scheduler.nextPid(listOf(rpm, baro), weight))
+    fun `unusable replies back off from response time and a good reading resets retries`() {
+        assertEquals(rpm, next(rpm))
+        for (delay in listOf(2_000L, 5_000L, 15_000L, 60_000L, 300_000L, 300_000L)) {
+            nowMs += 250
+            scheduler.recordResponse(rpm.id, hasValue = false)
+            nowMs += delay - 1
+            assertNull(next(rpm))
+            nowMs++
+            assertEquals(rpm, next(rpm))
+        }
+        scheduler.recordResponse(rpm.id, hasValue = true)
+        assertEquals(rpm, next(rpm))
+        scheduler.recordResponse(rpm.id, hasValue = false)
+        nowMs += 2_000
+        assertEquals(rpm, next(rpm))
     }
 }
