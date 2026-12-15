@@ -78,14 +78,14 @@ object PidRegistry {
         ),
         PidDefinition(
             category = PidCategory.FUEL,
-            id = "stft", hex = "06", name = "Short Fuel Trim", unit = "%",
+            id = "stft", hex = "06", name = "Short Fuel Trim B1", unit = "%",
             min = -25f, max = 25f,
             color = Color(0xFFFF6B6B),
             formula = { b -> (b[0] / 128f - 1f) * 100f },
         ),
         PidDefinition(
             category = PidCategory.FUEL,
-            id = "ltft", hex = "07", name = "Long Fuel Trim", unit = "%",
+            id = "ltft", hex = "07", name = "Long Fuel Trim B1", unit = "%",
             min = -25f, max = 25f,
             color = Color(0xFF4ECDC4),
             formula = { b -> (b[0] / 128f - 1f) * 100f },
