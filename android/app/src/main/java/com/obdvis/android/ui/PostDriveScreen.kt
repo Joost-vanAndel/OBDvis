@@ -329,8 +329,9 @@ private fun PeakValuesCard(drive: SavedDrive) {
 
 @Composable
 private fun SensorStatisticsTable(drive: SavedDrive) {
-    val result by produceState<Result<DriveRecording>?>(null, drive.id) {
-        value = withContext(Dispatchers.IO) {
+    var result by remember(drive.id) { mutableStateOf<Result<DriveRecording>?>(null) }
+    LaunchedEffect(drive.id) {
+        result = withContext(Dispatchers.IO) {
             try { Result.success(DriveRecording(drive)) }
             catch (e: IOException) { Result.failure(e) }
         }
