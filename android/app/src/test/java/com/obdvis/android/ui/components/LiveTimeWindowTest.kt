@@ -1,9 +1,51 @@
 package com.obdvis.android.ui.components
 
+import com.github.mikephil.charting.data.Entry
+import com.obdvis.android.data.history.DriveRecording
+import com.obdvis.android.domain.health.PostDriveData
+import com.obdvis.android.domain.health.SavedDrive
 import org.junit.Assert.*
 import org.junit.Test
 
 class LiveTimeWindowTest {
+    @Test fun completedWindowKeepsItsOwnTailUntilTheNextReadCompletes() {
+        val history = mapOf("rpm" to listOf(Entry(1f, 800f)))
+        val recent = mapOf("rpm" to listOf(Entry(1f, 800f), Entry(2f, 900f)))
+        val selected = setOf("rpm")
+        val rolling = LoadedChartWindow(history, tailFrom = 2f)
+        assertEquals(listOf(1f, 2f), rolling.withLiveTail(recent, selected).getValue("rpm").map { it.x })
+        assertSame(history, LoadedChartWindow(history).withLiveTail(recent, selected))
+        assertTrue(LoadedChartWindow(emptyMap()).withLiveTail(recent, selected).isEmpty())
+    }
+
+    @Test fun panAndZoomOutFromEmptyIntervalWithoutReset() {
+        val recording = DriveRecording(SavedDrive(PostDriveData(0, 10000, emptyList(), 0),
+            "elapsed_s,pid,value\n0,rpm,800\n5,rpm,900\n10,rpm,1000"))
+        val window = LiveTimeWindow(startFull = true)
+        fun gesture(left: Float, right: Float): List<Float> {
+            val initial = window.bounds(0f, recording.duration)
+            window.release(left, right, recording.duration, initial.left, initial.left + initial.width)
+            val bounds = window.bounds(0f, recording.duration)
+            return recording.window(bounds.left, bounds.left + bounds.width, setOf("rpm"), 100)
+                .get("rpm").orEmpty().map { it.seconds }
+        }
+        assertTrue(gesture(4.5f, 4.75f).isEmpty())
+        assertEquals(listOf(5f), gesture(4.875f, 5.125f))
+        assertTrue(gesture(5.25f, 5.5f).isEmpty())
+        assertEquals(listOf(5f), gesture(4f, 7f))
+        assertEquals(listOf(0f, 5f, 10f), gesture(0f, 10f))
+    }
+
+    @Test fun customResetAndMarkerFocusStayInsideDrive() {
+        val window = LiveTimeWindow(defaultWidth = 300f)
+        window.focus(1f, 400f)
+        assertEquals(ChartBounds(0f, 400f, 0f, 20f), window.bounds(0f, 400f))
+        window.focus(399f, 400f)
+        assertEquals(ChartBounds(0f, 400f, 380f, 20f), window.bounds(0f, 400f))
+        window.reset()
+        assertEquals(ChartBounds(0f, 400f, 100f, 300f), window.bounds(0f, 400f))
+    }
+
     @Test fun savedDriveStartsAndResetsToEntireRecording() {
         val window = LiveTimeWindow(startFull = true)
         val whole = ChartBounds(0f, 600f, 0f, 600f)

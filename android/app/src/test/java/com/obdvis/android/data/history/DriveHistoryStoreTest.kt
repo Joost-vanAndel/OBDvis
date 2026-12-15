@@ -273,7 +273,7 @@ class DriveHistoryStoreTest {
                 sessionEndMs = endMs,
                 findingRecords = listOf(record),
                 totalHealthChecks = 8,
-                warmUpDurations = WarmUpDurations(300, 500, timeToWarmMs = 400),
+                warmUpDurations = WarmUpDurations(300, 500, timeToWarmMs = 400, beforeStartMs = 100),
                 operatingStateCounts = mapOf(
                     OperatingState.IDLE to 3,
                     OperatingState.CRUISE to 5,

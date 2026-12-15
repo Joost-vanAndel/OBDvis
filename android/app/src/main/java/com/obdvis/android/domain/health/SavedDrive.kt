@@ -15,6 +15,8 @@ data class SavedDrive(
     val fileSizeBytes: Long = 0L,
     val samples: DriveSampleLog? = null,
     val name: String? = null,
+    val adapterName: String? = null,
+    val markers: List<Float> = emptyList(), // seconds on the recording timeline
 ) {
     val id: Long get() = summary.sessionStartMs
 

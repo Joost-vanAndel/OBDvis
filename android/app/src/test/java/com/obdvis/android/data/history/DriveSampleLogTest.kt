@@ -16,6 +16,29 @@ class DriveSampleLogTest {
 
     @After fun cleanUp() { directory.deleteRecursively() }
 
+    @Test fun savedMetadataAndStatisticsSurviveRename() {
+        store.startRecording(1000, listOf("rpm", "speed")).use { writer ->
+            listOf(100f, 300f, 200f).forEachIndexed { index, rpm ->
+                writer.append(SensorSample("rpm", index.toFloat(), rpm))
+            }
+        }
+        val summary = PostDriveData(1000, 5000, emptyList(), 0)
+        store.save(SavedDrive(summary, "", samples = log, adapterName = "ELM", markers = listOf(1f, 3f)))
+        val drive = store.rename(1000, "Test").single()
+        assertEquals("ELM", drive.adapterName)
+        val recording = DriveRecording(drive)
+        assertEquals(listOf(1f, 3f), recording.markers)
+        assertEquals(3f, recording.duration, 0f)
+        assertEquals(setOf("rpm"), recording.ids)
+        with(recording.statistics.getValue("rpm")) {
+            assertEquals(100f, minimum, 0f)
+            assertEquals(300f, maximum, 0f)
+            assertEquals(200.0, average, 0.0)
+        }
+        val legacy = DriveRecording(SavedDrive(summary, "elapsed_s,pid,value\n0,rpm,100\n1,rpm,300"))
+        assertEquals(200.0, legacy.statistics.getValue("rpm").average, 0.0)
+    }
+
     @Test fun wholeDriveAndDetailIncludeEarlyReadingsWhileStillRecording() {
         store.startRecording(1000, listOf("rpm", "speed")).use { writer ->
             repeat(10_001) { index ->

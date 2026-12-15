@@ -3,6 +3,7 @@ package com.obdvis.android.domain.health
 import com.obdvis.android.domain.polling.PidPriorityGroups
 
 enum class WarmUpPhase(val label: String) {
+    NOT_STARTED("Engine not started"),
     COLD_START("Cold start"),
     WARMED_UP("Warmed up"),
     UNKNOWN("Warm-up unknown");
@@ -24,10 +25,16 @@ data class WarmUpDurations(
     /** Elapsed to the first warm reading. Zero means the first usable reading was already warm. */
     val timeToWarmMs: Long? = null,
     val timedFromSessionStart: Boolean = false,
+    val beforeStartMs: Long = 0L,
 )
 
 /** A coolant observation covers the following interval until replaced or stale. */
 class WarmUpTracker {
+    @Volatile var driveStarted = false
+        private set
+    private var waitingSince: Long? = null
+    private var resumeMs = Long.MIN_VALUE
+    private var beforeStartMs = 0L
     private var coldMs = 0L
     private var warmedUpMs = 0L
     private var lastMs: Long? = null
@@ -38,8 +45,29 @@ class WarmUpTracker {
     private val maxAgeMs = PidPriorityGroups.maxAgeMs("coolant")
 
     @Synchronized
+    fun observeZeroRpm(timestampMs: Long) {
+        if (driveStarted || waitingSince != null) return
+        val totals = snapshot(timestampMs)
+        coldMs = totals.coldMs
+        warmedUpMs = totals.warmedUpMs
+        waitingSince = timestampMs
+    }
+
+    @Synchronized
+    fun observeMotion(timestampMs: Long) {
+        if (driveStarted) return
+        driveStarted = true
+        waitingSince?.let {
+            beforeStartMs = (timestampMs - it).coerceAtLeast(0L)
+            resumeMs = timestampMs
+            waitingSince = null
+        }
+    }
+
+    @Synchronized
     fun observeRunningEngine(timestampMs: Long) {
         if (engineStartMs != null) return
+        observeMotion(timestampMs)
         engineStartMs = timestampMs
 
         // A fresh coolant reading also describes the engine at the moment RPM confirms the start.
@@ -69,11 +97,17 @@ class WarmUpTracker {
 
     @Synchronized
     fun snapshot(endMs: Long): WarmUpDurations {
-        val elapsed = lastMs?.let { (endMs - it).coerceIn(0L, maxAgeMs) } ?: 0L
+        val waiting = waitingSince
+        if (waiting != null) return WarmUpDurations(coldMs, warmedUpMs,
+            beforeStartMs = (endMs - waiting).coerceAtLeast(0L))
+        val elapsed = lastMs?.let {
+            (minOf(endMs, it + maxAgeMs) - maxOf(it, resumeMs)).coerceAtLeast(0L)
+        } ?: 0L
         return WarmUpDurations(
             coldMs + if (phase == WarmUpPhase.COLD_START) elapsed else 0L,
             warmedUpMs + if (phase == WarmUpPhase.WARMED_UP) elapsed else 0L,
             timeToWarmMs,
+            beforeStartMs = beforeStartMs,
         )
     }
 }

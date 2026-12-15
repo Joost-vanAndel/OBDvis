@@ -13,6 +13,10 @@ class AppSettings(context: Context) {
     private val prefs = context.applicationContext
         .getSharedPreferences("obdvis_settings", Context.MODE_PRIVATE)
 
+    var liveSeconds: Int
+        get() = prefs.getInt("live_seconds", DEFAULT_LIVE_SECONDS)
+        set(value) { prefs.edit().putInt("live_seconds", value).apply() }
+
     var lastAdapterAddress: String?
         get() = prefs.getString("last_adapter_address", null)
         set(value) { prefs.edit().putString("last_adapter_address", value).apply() }
@@ -66,6 +70,7 @@ class AppSettings(context: Context) {
         set(v) { prefs.edit().putString("notification_min_severity", v.name).apply() }
 
     companion object {
+        const val DEFAULT_LIVE_SECONDS = 90
         const val DEFAULT_BG_INTERVAL_MS = 120_000L // 2 minutes
     }
 }

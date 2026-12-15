@@ -35,7 +35,9 @@ import androidx.compose.ui.unit.dp
 
 @Composable
 fun SessionHeader(deviceName: String, driveEndDetected: Boolean, onAbout: () -> Unit,
-    onSettings: () -> Unit, onEndDrive: () -> Unit, onExportCsv: () -> Unit, canExportCsv: Boolean) {
+    onSettings: () -> Unit, onEndDrive: () -> Unit, onExportCsv: () -> Unit, canExportCsv: Boolean,
+    extraAction: @Composable RowScope.() -> Unit = {},
+) {
     Row(Modifier.fillMaxWidth().padding(start = AppSpace.md, end = AppSpace.xxs,
         top = AppSpace.xs, bottom = AppSpace.xs), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(AppSpace.xxs)) {
@@ -46,6 +48,7 @@ fun SessionHeader(deviceName: String, driveEndDetected: Boolean, onAbout: () -> 
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
+        extraAction()
         IconButton(onClick = onExportCsv, enabled = canExportCsv) { Icon(Icons.Default.Download, "Save CSV") }
         IconButton(onClick = onAbout) { Icon(Icons.Default.Info, "About", tint = SubText) }
         IconButton(onClick = onSettings) { Icon(Icons.Default.Settings, "Settings", tint = SubText) }

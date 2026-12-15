@@ -69,7 +69,7 @@ enum class ActiveTab { OVERVIEW, LIVE, HEALTH, DTC }
 
 private val SPP_UUID: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
 private const val MIN_CHART_ENTRIES = 600
-private const val CHART_HISTORY_SECONDS = 180f
+internal const val CHART_HISTORY_SECONDS = 180f
 private const val ENGINE_RUNNING_RPM = 200f
 private const val ENGINE_OFF_RPM = 50f
 private const val ENGINE_OFF_DELAY_MS = 5_000L
@@ -106,6 +106,15 @@ class MainViewModel(
 
     private val _pairedDevices = MutableStateFlow<List<BluetoothDeviceInfo>>(emptyList())
     val pairedDevices: StateFlow<List<BluetoothDeviceInfo>> = _pairedDevices.asStateFlow()
+
+    private val _liveSeconds = MutableStateFlow(appSettings?.liveSeconds ?: AppSettings.DEFAULT_LIVE_SECONDS)
+    val liveSeconds = _liveSeconds.asStateFlow()
+
+    fun updateLiveSeconds(seconds: Int) {
+        require(seconds > 0)
+        _liveSeconds.value = seconds
+        appSettings?.liveSeconds = seconds
+    }
 
     private val _liveSensorSets = MutableStateFlow(appSettings?.liveSensorSets ?: LiveSensorSets())
     val liveSensorSets = _liveSensorSets.asStateFlow()
@@ -214,6 +223,19 @@ class MainViewModel(
     private var stream: BluetoothSocketStream? = null
     @Volatile private var activeSession: Session? = null
     @Volatile private var engineWasRunning = false
+    private var sessionAdapter: String? = null
+    private var recordingOriginNs: Long? = null
+    private val _markers = MutableStateFlow<List<Float>>(emptyList())
+    val markers = _markers.asStateFlow()
+
+    @Synchronized
+    fun markEvent() {
+        val origin = recordingOriginNs ?: return
+        if (activeSession != null && _markers.value.size < 10_000) {
+            _markers.value += (System.nanoTime() - origin) / 1_000_000_000f
+        }
+    }
+
     private var sessionStartMs = 0L
     private var sessionStartElapsedMs = 0L
     private var lastCapturedSessionStartMs: Long? = null
@@ -306,7 +328,7 @@ class MainViewModel(
         val recentStates = vehicleStateHistory.toList()
         val summary = withContext(Dispatchers.Default) {
             val state = VehicleState.fromSampleStore(sampleStore)
-                .copy(activeDtcs = _dtcResult.value.stored)
+                .copy(activeDtcs = _dtcResult.value.stored, driveStarted = warmUpTracker.driveStarted)
             DiagnosticsInterpreter.interpret(state, sampleStore, recentStates)
         }
         applyHealthCheckResult(summary)
@@ -373,7 +395,7 @@ class MainViewModel(
                     if (generation != sessionGeneration) return@launch
                     stream = socketStream
                     activeSession = session
-                    markSessionStart()
+                    markSessionStart(info.name)
                     engineWasRunning = false
                     _peakGForce.value = PeakGForce()
                     drivePeakGForce = null
@@ -421,6 +443,7 @@ class MainViewModel(
     private fun onSample(session: Session, sample: SensorSample) {
         if (activeSession !== session) return
         if (_latestValues.value.isEmpty()) {
+            recordingOriginNs = System.nanoTime() - (sample.elapsedSeconds * 1_000_000_000.0).toLong()
             adapterAddress?.let { appSettings?.lastAdapterAddress = it }
         }
         driveHistoryStore?.let { store ->
@@ -431,6 +454,7 @@ class MainViewModel(
         }
         if (sample.pidId == "rpm") {
             val rpm = sample.value
+            if (rpm == 0f) warmUpTracker.observeZeroRpm(sample.timestampMs)
             if (rpm >= ENGINE_RUNNING_RPM) {
                 warmUpTracker.observeRunningEngine(sample.timestampMs)
                 engineWasRunning = true
@@ -451,6 +475,7 @@ class MainViewModel(
             }
         }
         if (sample.pidId == "speed" && sample.value >= VEHICLE_STOPPED_KPH) {
+            warmUpTracker.observeMotion(sample.timestampMs)
             // Vehicle started moving while RPM was still at zero (hybrid accelerating on
             // electric power) — cancel the pending end-of-drive timer.
             engineOffJob?.cancel()
@@ -494,7 +519,7 @@ class MainViewModel(
         peakRpm = null; peakSpeedKph = null; peakCoolantTempC = null
         peakOilTempC = null
 
-        markSessionStart()
+        markSessionStart("Demo Mode")
         engineWasRunning = false
         _peakGForce.value = PeakGForce()
         drivePeakGForce = null
@@ -654,7 +679,10 @@ class MainViewModel(
         }
     }
 
-    private fun markSessionStart() {
+    private fun markSessionStart(adapter: String) {
+        sessionAdapter = adapter
+        recordingOriginNs = null
+        _markers.value = emptyList()
         sessionStartMs = System.currentTimeMillis()
         warmUpTracker = WarmUpTracker()
         sessionStartElapsedMs = SystemClock.elapsedRealtime()
@@ -678,7 +706,8 @@ class MainViewModel(
             averageReadRateHz = sampleStore.averageReadRateHz(SystemClock.elapsedRealtime() - sessionStartElapsedMs),
             clearHistory = _clearHistory.value.filter { it.timeMs in sessionStartMs..endMs },
         )
-        return SavedDrive(summary, csvContent = "", samples = _recording.value)
+        return SavedDrive(summary, csvContent = "", samples = _recording.value,
+            adapterName = sessionAdapter, markers = _markers.value)
     }
 
     private fun startDriveCheckpointing() {

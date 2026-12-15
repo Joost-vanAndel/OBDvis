@@ -71,6 +71,26 @@ fun SettingsScreen(viewModel: MainViewModel, onBack: () -> Unit) {
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(24.dp),
             ) {
+                SettingsSection(title = "Live chart") {
+                    val seconds by viewModel.liveSeconds.collectAsState()
+                    var input by remember { mutableStateOf(seconds.toString()) }
+                    val duration = input.toIntOrNull()
+                    OutlinedTextField(
+                        value = input,
+                        onValueChange = { text ->
+                            input = text
+                            text.toIntOrNull()?.takeIf { it > 0 }?.let(viewModel::updateLiveSeconds)
+                        },
+                        label = { Text("Default window (seconds)") },
+                        supportingText = { Text(if (duration == null || duration <= 0)
+                            "Enter a positive whole number. Current setting is $seconds s."
+                            else "Used when opening or resetting Live.") },
+                        isError = duration == null || duration <= 0,
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
                 SettingsSection(title = "Background health checks") {
                     Text(
                         "How often to check vehicle health while the app is in the background",
