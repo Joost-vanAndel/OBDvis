@@ -57,11 +57,9 @@ class DriveHistoryStore(
         try {
             write(temporary, drive)
 
-            if (target.exists() && !target.delete()) {
-                throw IOException("Unable to replace saved drive ${drive.id}")
-            }
+            // Android supports atomic replacement. Some filesystems require moving the old file first.
             if (!temporary.renameTo(target)) {
-                throw IOException("Unable to finish saving drive ${drive.id}")
+                replaceWithBackup(temporary, target, File(directory, "${target.name}.backup"))
             }
         } finally {
             if (temporary.exists()) temporary.delete()
@@ -81,20 +79,22 @@ class DriveHistoryStore(
 
         try {
             write(temporary, drive)
-            if (backup.exists() && !backup.delete()) {
-                throw IOException("Unable to replace drive checkpoint backup")
-            }
-            if (target.exists() && !target.renameTo(backup)) {
-                throw IOException("Unable to preserve previous drive checkpoint")
-            }
-            if (!temporary.renameTo(target)) {
-                if (!target.exists() && backup.exists()) backup.renameTo(target)
-                throw IOException("Unable to finish saving drive checkpoint")
-            }
-            backup.delete()
+            replaceWithBackup(temporary, target, backup)
         } finally {
             if (temporary.exists()) temporary.delete()
         }
+    }
+
+    private fun replaceWithBackup(temporary: File, target: File, backup: File) {
+        if (target.exists()) {
+            if (backup.exists() && !backup.delete()) throw IOException("Unable to replace ${backup.name}")
+            if (!target.renameTo(backup)) throw IOException("Unable to preserve ${target.name}")
+        }
+        if (!temporary.renameTo(target)) {
+            if (!target.exists() && backup.exists()) backup.renameTo(target)
+            throw IOException("Unable to finish saving ${target.name}")
+        }
+        backup.delete()
     }
 
     /**
@@ -140,12 +140,21 @@ class DriveHistoryStore(
     }
 
     @Synchronized
-    fun delete(id: Long): List<SavedDrive> {
-        val target = fileFor(id)
-        val samples = sampleLog(id).file
-        if (samples.exists() && !samples.delete()) throw IOException("Unable to delete drive recording $id")
-        if (target.exists() && !target.delete()) {
-            throw IOException("Unable to delete saved drive $id")
+    fun rename(id: Long, name: String): List<SavedDrive> {
+        val drive = read(fileFor(id))
+        return save(drive.copy(name = name.trim().ifEmpty { null }))
+    }
+
+    fun delete(id: Long): List<SavedDrive> = deleteAll(setOf(id))
+
+    @Synchronized
+    fun deleteAll(ids: Set<Long>): List<SavedDrive> {
+        for (id in ids) {
+            val target = fileFor(id)
+            if (!target.isFile) continue
+            val samples = sampleLog(id).file
+            if (samples.exists() && !samples.delete()) throw IOException("Unable to delete drive recording $id")
+            if (!target.delete()) throw IOException("Unable to delete saved drive $id")
         }
         return load()
     }
@@ -207,7 +216,7 @@ class DriveHistoryStore(
 
 private object DriveRecordCodec {
     private const val MAGIC = 0x4F424448 // "OBDH"
-    private const val VERSION = 7
+    private const val VERSION = 8
     private const val MAX_STRING_BYTES = 10 * 1024 * 1024
     private const val MAX_COLLECTION_SIZE = 10_000
 
@@ -267,6 +276,7 @@ private object DriveRecordCodec {
             output.writeNullableLong(it.timeToWarmMs)
             output.writeBoolean(it.timedFromSessionStart)
         }
+        output.writeString(drive.name.orEmpty())
     }
 
     fun read(input: DataInputStream): SavedDrive {
@@ -356,6 +366,7 @@ private object DriveRecordCodec {
                 warmUpDurations = warmUpDurations,
             ),
             csvContent = csvContent,
+            name = if (version >= 8) extras.readString().ifEmpty { null } else null,
         )
     }
 
@@ -388,6 +399,7 @@ private object DriveRecordCodec {
 
     private fun DataOutputStream.writeString(value: String) {
         val bytes = value.toByteArray(Charsets.UTF_8)
+        require(bytes.size <= MAX_STRING_BYTES) { "Drive record string too long" }
         writeInt(bytes.size)
         write(bytes)
     }

@@ -53,6 +53,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -606,12 +608,27 @@ class MainViewModel(
         _postDrive.value = null
     }
 
-    fun deleteSavedDrive(id: Long) {
+    private val _historyError = MutableSharedFlow<String>()
+    val historyError = _historyError.asSharedFlow()
+
+    fun deleteSavedDrive(id: Long) = deleteSavedDrives(setOf(id))
+
+    fun deleteSavedDrives(ids: Set<Long>) = updateHistory("Could not remove all selected drives.") {
+        deleteAll(ids)
+    }
+
+    fun renameSavedDrive(id: Long, name: String) = updateHistory("Could not save the drive name.") {
+        rename(id, name)
+    }
+
+    private fun updateHistory(error: String, change: DriveHistoryStore.() -> List<SavedDrive>) {
         val store = driveHistoryStore ?: return
         viewModelScope.launch(Dispatchers.IO) {
             driveHistoryMutex.withLock {
-                runCatching { store.delete(id) }
-                    .onSuccess { _driveHistory.value = it }
+                _driveHistory.value = runCatching { store.change() }.getOrElse {
+                    _historyError.emit(error)
+                    store.load()
+                }
             }
         }
     }

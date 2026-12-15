@@ -41,6 +41,41 @@ class DriveHistoryStoreTest {
     }
 
     @Test
+    fun `name edits survive reload and preserve recording and summary`() {
+        val store = DriveHistoryStore(directory)
+        val drive = savedDrive(1000, 2000)
+        val samples = store.sampleLog(drive.id).file
+        samples.writeText("recording")
+        store.save(drive)
+        store.rename(drive.id, "  Café / commute  ")
+        val named = DriveHistoryStore(directory).load().single()
+        assertEquals("Café / commute", named.name)
+        assertEquals(drive.summary, named.summary)
+        assertEquals(drive.csvContent, named.csvContent)
+        assertEquals("recording", named.samples!!.file.readText())
+        assertEquals("Return", store.rename(drive.id, "Return").single().name)
+        assertEquals(null, store.rename(drive.id, "   ").single().name)
+    }
+
+    @Test
+    fun `bulk removal only deletes confirmed completed drives and their recordings`() {
+        val store = DriveHistoryStore(directory)
+        store.save(savedDrive(1000, 2000))
+        store.save(savedDrive(3000, 4000))
+        val confirmed = store.load().map { it.id }.toSet()
+        confirmed.forEach { store.sampleLog(it).file.writeText("recording") }
+        store.save(savedDrive(5000, 6000))
+        store.saveCheckpoint(savedDrive(7000, 8000))
+        store.sampleLog(7000).file.writeText("active")
+
+        assertEquals(5000L, store.deleteAll(confirmed).single().id)
+        confirmed.forEach { assertFalse(store.sampleLog(it).file.exists()) }
+        assertTrue(store.deleteAll(setOf(5000L, 7000L)).isEmpty())
+        assertEquals("active", store.sampleLog(7000).file.readText())
+        assertEquals(7000L, store.recoverCheckpoint()?.id)
+    }
+
+    @Test
     fun `version one drive opens without oil or clear history`() {
         val file = directory.resolve("1000.obd-drive")
         java.io.DataOutputStream(java.util.zip.GZIPOutputStream(file.outputStream())).use {
@@ -63,6 +98,10 @@ class DriveHistoryStoreTest {
         assertEquals(null, saved.summary.averageReadRateHz)
         assertTrue(saved.summary.clearHistory.isEmpty())
         assertEquals("elapsed_s,pid,value", saved.csvContent)
+        assertEquals(null, saved.name)
+        val renamed = DriveHistoryStore(directory).rename(saved.id, "First drive").single()
+        assertEquals(saved.csvContent, renamed.csvContent)
+        assertEquals("First drive", renamed.name)
     }
 
     @Test
