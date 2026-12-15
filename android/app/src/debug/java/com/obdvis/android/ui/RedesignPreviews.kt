@@ -144,7 +144,7 @@ fun SummaryRedesignPreview() = PreviewHost {
 
 @Preview(name = "History empty · 320", widthDp = 320, heightDp = 700)
 @Composable
-fun HistoryRedesignPreview() = PreviewHost { DriveHistoryScreen(emptyList(), {}, {}, {}) }
+fun HistoryRedesignPreview() = PreviewHost { DriveHistoryScreen(emptyList(), {}, {}, {}, { _, _ -> }, {}) }
 
 @Preview(name = "About · 320", widthDp = 320, heightDp = 700)
 @Composable

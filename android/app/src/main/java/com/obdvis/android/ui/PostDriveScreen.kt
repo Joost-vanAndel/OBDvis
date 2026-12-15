@@ -50,6 +50,7 @@ fun PostDriveScreen(
     onDelete: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     sensorSets: LiveSensorSets = LiveSensorSets(),
+    onRename: ((Long, String) -> Unit)? = null,
 ) {
     var viewing by rememberSaveable(drive.id) { mutableStateOf(false) }
     val scroll = rememberScrollState()
@@ -96,6 +97,12 @@ fun PostDriveScreen(
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(AppSpace.lg),
             ) {
+                if (onRename != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(drive.name ?: "Name drive", modifier = Modifier.weight(1f), color = OnSurface)
+                        DriveNameEditor(drive, onRename)
+                    }
+                }
                 SessionOverviewCard(data)
                 if (drive.hasSamples) {
                     OutlinedButton(onClick = { viewing = true }, modifier = Modifier.fillMaxWidth()) {

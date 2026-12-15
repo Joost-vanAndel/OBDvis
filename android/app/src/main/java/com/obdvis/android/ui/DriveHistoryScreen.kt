@@ -22,12 +22,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -63,9 +66,12 @@ fun DriveHistoryScreen(
     onBack: () -> Unit,
     onOpen: (SavedDrive) -> Unit,
     onDelete: (SavedDrive) -> Unit,
+    onRename: (Long, String) -> Unit,
+    onDeleteAll: (Set<Long>) -> Unit,
 ) {
     BackHandler(onBack = onBack)
     var pendingDelete by remember { mutableStateOf<SavedDrive?>(null) }
+    var pendingRemoval by remember { mutableStateOf<Set<Long>?>(null) }
 
     OBDvisTheme {
         Column(
@@ -73,7 +79,13 @@ fun DriveHistoryScreen(
                 .fillMaxSize()
                 .background(Background),
         ) {
-            AppHeader("Drive history", onBack = onBack)
+            AppHeader("Drive history", onBack = onBack) {
+                if (drives.isNotEmpty()) {
+                    TextButton(onClick = { pendingRemoval = drives.map { it.id }.toSet() }) {
+                        Text("Remove all drives", color = Danger)
+                    }
+                }
+            }
 
             if (drives.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
@@ -109,6 +121,7 @@ fun DriveHistoryScreen(
                         DriveHistoryRow(
                             drive = drive,
                             onOpen = { onOpen(drive) },
+                            onRename = onRename,
                             onDelete = { pendingDelete = drive },
                             modifier = Modifier.padding(horizontal = 16.dp),
                         )
@@ -116,6 +129,26 @@ fun DriveHistoryScreen(
                     item { Spacer(Modifier.height(12.dp)) }
                 }
             }
+        }
+
+        pendingRemoval?.let { ids ->
+            AlertDialog(
+                onDismissRequest = { pendingRemoval = null },
+                title = { Text("Remove all drives?") },
+                text = {
+                    val count = if (ids.size == 1) "1 saved drive" else "${ids.size} saved drives"
+                    Text("This permanently removes $count from this device, including summaries and sensor recordings.")
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        pendingRemoval = null
+                        onDeleteAll(ids)
+                    }) { Text("Remove all", color = Danger) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingRemoval = null }) { Text("Cancel") }
+                },
+            )
         }
 
         pendingDelete?.let { drive ->
@@ -190,6 +223,7 @@ private fun HistoryStorageOverview(
 private fun DriveHistoryRow(
     drive: SavedDrive,
     onOpen: () -> Unit,
+    onRename: (Long, String) -> Unit,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -221,18 +255,13 @@ private fun DriveHistoryRow(
             modifier = Modifier.padding(start = 14.dp, top = 12.dp, bottom = 12.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(
-                Icons.Default.DirectionsCar,
-                contentDescription = null,
-                tint = Primary,
-                modifier = Modifier.size(22.dp),
-            )
-            Spacer(Modifier.width(12.dp))
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Text(dateText, color = OnSurface, fontWeight = FontWeight.Medium, fontSize = 14.sp)
+                Text(drive.name ?: dateText, color = OnSurface, fontWeight = FontWeight.Medium,
+                    fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (drive.name != null) Text(dateText, color = SubText, fontSize = 12.sp)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(durationText, color = SubText, fontSize = 12.sp)
                     Text(formatFileSize(drive.fileSizeBytes), color = SubText, fontSize = 12.sp)
@@ -251,10 +280,48 @@ private fun DriveHistoryRow(
                     )
                 }
             }
+            DriveNameEditor(drive, onRename)
             IconButton(onClick = onDelete) {
                 Icon(Icons.Default.Delete, contentDescription = "Delete drive", tint = SubText)
             }
         }
+    }
+}
+
+@Composable
+internal fun DriveNameEditor(drive: SavedDrive, onRename: (Long, String) -> Unit) {
+    val action = if (drive.name == null) "Name drive" else "Rename drive"
+    var editing by rememberSaveable(drive.id) { mutableStateOf(false) }
+    IconButton(onClick = { editing = true }) {
+        Icon(Icons.Default.Edit, contentDescription = action, tint = Primary)
+    }
+    if (editing) {
+        var draft by rememberSaveable(drive.id) { mutableStateOf(drive.name.orEmpty()) }
+        AlertDialog(
+            onDismissRequest = { editing = false },
+            title = { Text(action) },
+            text = {
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it.replace('\n', ' ').replace('\r', ' ') },
+                    singleLine = true,
+                    label = { Text("Drive name") },
+                    supportingText = { Text("Leave blank to use the date.") },
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = draft.trim() != drive.name.orEmpty(),
+                    onClick = {
+                        editing = false
+                        onRename(drive.id, draft)
+                    },
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { editing = false }) { Text("Cancel") }
+            },
+        )
     }
 }
 

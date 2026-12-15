@@ -17,7 +17,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import com.obdvis.android.AppSettings
 import com.obdvis.android.NotificationHelper
-import com.obdvis.android.domain.health.SavedDrive
+import android.widget.Toast
 import com.obdvis.android.domain.model.ConnectionState
 import com.obdvis.android.ui.DevicePickerScreen
 import com.obdvis.android.ui.DashboardScreen
@@ -120,8 +120,12 @@ class MainActivity : ComponentActivity() {
             val postDrive by viewModel.postDrive.collectAsState()
             val driveHistory by viewModel.driveHistory.collectAsState()
             var showDriveHistory by remember { mutableStateOf(false) }
-            var selectedSavedDrive by remember {
-                mutableStateOf<SavedDrive?>(null)
+            var selectedId by remember { mutableStateOf<Long?>(null) }
+            val selectedSavedDrive = driveHistory.find { it.id == selectedId }
+            LaunchedEffect(viewModel) {
+                viewModel.historyError.collect { error ->
+                    Toast.makeText(this@MainActivity, error, Toast.LENGTH_LONG).show()
+                }
             }
 
             when {
@@ -130,26 +134,28 @@ class MainActivity : ComponentActivity() {
                 }
 
                 postDrive != null -> {
-                    val drive = postDrive!!
+                    val drive = driveHistory.find { it.id == postDrive!!.id }
                     PostDriveScreen(
                         sensorSets = viewModel.liveSensorSets.collectAsState().value,
-                        drive = drive,
+                        drive = drive ?: postDrive!!,
+                        onRename = drive?.let { viewModel::renameSavedDrive },
                         onDismiss = viewModel::dismissPostDrive,
                         onSearchDtc = this::searchForDtc,
                     )
                 }
 
                 selectedSavedDrive != null -> {
-                    val savedDrive = selectedSavedDrive!!
+                    val savedDrive = selectedSavedDrive
                     PostDriveScreen(
                         sensorSets = viewModel.liveSensorSets.collectAsState().value,
                         drive = savedDrive,
                         title = "Saved Drive",
-                        onDismiss = { selectedSavedDrive = null },
+                        onDismiss = { selectedId = null },
+                        onRename = viewModel::renameSavedDrive,
                         onSearchDtc = this::searchForDtc,
                         onDelete = {
                             viewModel.deleteSavedDrive(savedDrive.id)
-                            selectedSavedDrive = null
+                            selectedId = null
                         },
                     )
                 }
@@ -158,7 +164,9 @@ class MainActivity : ComponentActivity() {
                     DriveHistoryScreen(
                         drives = driveHistory,
                         onBack = { showDriveHistory = false },
-                        onOpen = { selectedSavedDrive = it },
+                        onOpen = { selectedId = it.id },
+                        onRename = viewModel::renameSavedDrive,
+                        onDeleteAll = viewModel::deleteSavedDrives,
                         onDelete = { viewModel.deleteSavedDrive(it.id) },
                     )
                 }

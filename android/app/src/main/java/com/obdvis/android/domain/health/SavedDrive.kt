@@ -14,6 +14,7 @@ data class SavedDrive(
     /** Total on-device size of summary and recording. */
     val fileSizeBytes: Long = 0L,
     val samples: DriveSampleLog? = null,
+    val name: String? = null,
 ) {
     val id: Long get() = summary.sessionStartMs
 
