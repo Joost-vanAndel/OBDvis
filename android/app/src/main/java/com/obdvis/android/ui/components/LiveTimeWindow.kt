@@ -5,9 +5,12 @@ import kotlin.math.abs
 internal data class ChartBounds(val minimum: Float, val maximum: Float, val left: Float, val width: Float)
 
 /** Horizontal bounds in elapsed seconds, independent of chart pixels and incoming samples. */
-internal class LiveTimeWindow(private val startFull: Boolean = false) {
+internal class LiveTimeWindow(
+    private val startFull: Boolean = false,
+    private val defaultWidth: Float = com.obdvis.android.AppSettings.DEFAULT_LIVE_SECONDS.toFloat(),
+) {
     private var pinnedLeft: Float? = null
-    private var width = DEFAULT_WIDTH
+    private var width = defaultWidth
     var entireDrive = startFull
         private set
     val following get() = pinnedLeft == null && !entireDrive
@@ -15,7 +18,13 @@ internal class LiveTimeWindow(private val startFull: Boolean = false) {
     fun reset() {
         entireDrive = startFull
         pinnedLeft = null
-        width = DEFAULT_WIDTH
+        width = defaultWidth
+    }
+
+    fun focus(seconds: Float, duration: Float, span: Float = 20f) {
+        entireDrive = false
+        width = minOf(duration, span)
+        pinnedLeft = (seconds - width / 2).coerceIn(0f, duration - width)
     }
 
     fun release(left: Float, right: Float, end: Float, initialLeft: Float, initialRight: Float) {
@@ -37,9 +46,5 @@ internal class LiveTimeWindow(private val startFull: Boolean = false) {
         val minimum = minOf(first, left)
         val maximum = maxOf(latest, left + width)
         return ChartBounds(minimum, maximum, left, width)
-    }
-
-    private companion object {
-        const val DEFAULT_WIDTH = 90f
     }
 }

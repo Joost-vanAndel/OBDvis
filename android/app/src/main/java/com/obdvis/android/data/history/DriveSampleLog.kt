@@ -106,11 +106,8 @@ data class DriveSampleLog(val file: File) {
         return series.mapValues { it.value.finish() }
     }
 
-    /** The header lists every possible PID, including sensors that never responded. */
-    internal fun recordedSensors(): Map<String, Float> {
-        val ends = mutableMapOf<String, Float>()
-        scan(0f, Float.POSITIVE_INFINITY) { seconds, pid, _, _ -> ends[pid] = seconds }
-        return ends
+    internal fun forEachReading(visit: (Float, String, Float) -> Unit) {
+        scan(0f, Float.POSITIVE_INFINITY) { seconds, pid, value, _ -> visit(seconds, pid, value) }
     }
 
     /** Binary search the first record, then stream a snapshot of the complete records in range. */

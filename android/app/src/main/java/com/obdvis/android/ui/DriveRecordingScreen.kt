@@ -1,6 +1,9 @@
 package com.obdvis.android.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.material3.TextButton
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
@@ -62,7 +65,8 @@ private fun RecordingPlot(source: DriveRecording, pids: List<PidDefinition>, sen
     val window = remember(source) { LiveTimeWindow(startFull = true) }
     var bounds by remember(source) { mutableStateOf(window.bounds(0f, source.duration)) }
     var columns by remember { mutableIntStateOf(0) }
-    var loaded by remember(source, bounds, enabled) { mutableStateOf<Map<String, List<Entry>>?>(null) }
+    // A gesture changes the query, but the last plot stays visible until its replacement arrives.
+    var loaded by remember(source, enabled) { mutableStateOf<Map<String, List<Entry>>?>(null) }
 
     LaunchedEffect(source, bounds, enabled, columns) {
         if (columns == 0) return@LaunchedEffect
@@ -83,46 +87,61 @@ private fun RecordingPlot(source: DriveRecording, pids: List<PidDefinition>, sen
     val lastValues = remember(data) {
         data.mapNotNull { (id, points) -> points.lastOrNull()?.let { id to it.y } }.toMap()
     }
-    SensorSidebar(
-        pids = pids,
-        enabledPids = enabled,
-        latestValues = lastValues,
-        rates = null,
-        setPicker = { modifier ->
-            RecordedSensorSetPicker(choices, selectedId, selected.toSet(), modifier) { set ->
-                selectedId = set.id
-                selected = ArrayList(set.pidIds)
+    Column(Modifier.fillMaxSize()) {
+        if (source.markers.isNotEmpty()) {
+            LazyRow {
+                itemsIndexed(source.markers) { index, seconds ->
+                    TextButton(onClick = {
+                        window.focus(seconds, source.duration)
+                        bounds = window.bounds(0f, source.duration)
+                    }) {
+                        Text("#${index + 1} · %d:%02d".format(seconds.toInt() / 60, seconds.toInt() % 60))
+                    }
+                }
             }
-        },
-        onToggle = { pid ->
-            selected = ArrayList(if (pid in enabled) selected - pid.id else selected + pid.id)
-        },
-        onSetEnabled = { matches, add ->
-            val ids = matches.map { it.id }
-            selected = ArrayList(if (add) selected.union(ids) else selected.subtract(ids.toSet()))
-        },
-        normalizeChart = normalize,
-        onToggleNormalize = { normalize = !normalize },
-        modifier = Modifier.fillMaxSize(),
-    ) { chartModifier ->
-        Box(chartModifier.padding(8.dp), contentAlignment = Alignment.Center) {
-            SensorChart(
-                data, enabled, normalize, bounds, Modifier.fillMaxSize(),
-                onResize = { columns = it },
-                onGestureEnd = { left, right, end, initialLeft, initialRight ->
-                    window.release(left, right, end, initialLeft, initialRight)
-                    bounds = window.bounds(0f, source.duration)
-                },
-                showReset = bounds.width < source.duration,
-                onReset = {
-                    window.reset()
-                    bounds = window.bounds(0f, source.duration)
-                },
-                saved = true,
-            )
-            if (loaded == null) {
-                Box(Modifier.fillMaxSize().background(Background), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator()
+        }
+        SensorSidebar(
+            pids = pids,
+            enabledPids = enabled,
+            latestValues = lastValues,
+            rates = null,
+            setPicker = { modifier ->
+                RecordedSensorSetPicker(choices, selectedId, selected.toSet(), modifier) { set ->
+                    selectedId = set.id
+                    selected = ArrayList(set.pidIds)
+                }
+            },
+            onToggle = { pid ->
+                selected = ArrayList(if (pid in enabled) selected - pid.id else selected + pid.id)
+            },
+            onSetEnabled = { matches, add ->
+                val ids = matches.map { it.id }
+                selected = ArrayList(if (add) selected.union(ids) else selected.subtract(ids.toSet()))
+            },
+            normalizeChart = normalize,
+            onToggleNormalize = { normalize = !normalize },
+            modifier = Modifier.fillMaxSize(),
+        ) { chartModifier ->
+            Box(chartModifier.padding(8.dp), contentAlignment = Alignment.Center) {
+                SensorChart(
+                    data, enabled, normalize, bounds, Modifier.fillMaxSize(),
+                    onResize = { columns = it },
+                    onGestureEnd = { left, right, end, initialLeft, initialRight ->
+                        window.release(left, right, end, initialLeft, initialRight)
+                        bounds = window.bounds(0f, source.duration)
+                    },
+                    showReset = bounds.width < source.duration,
+                    onReset = {
+                        window.reset()
+                        bounds = window.bounds(0f, source.duration)
+                    },
+                    saved = true,
+                    markers = source.markers,
+                )
+                if (loaded == null) {
+                    Box(Modifier.fillMaxSize().background(Background), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator()
+                    }
                 }
             }
         }

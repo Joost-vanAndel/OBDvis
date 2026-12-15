@@ -1,7 +1,11 @@
 package com.obdvis.android.ui.components
 
 import android.content.Context
+import android.graphics.Canvas
+import com.obdvis.android.ui.CHART_HISTORY_SECONDS
 import android.graphics.Matrix
+import com.github.mikephil.charting.components.LimitLine
+import com.obdvis.android.ui.theme.EngineSignal
 import android.view.MotionEvent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -57,6 +61,19 @@ internal inline fun List<Entry>.forEachSegment(draw: (List<Entry>) -> Unit) {
     if (isNotEmpty()) draw(if (start == 0) this else subList(start, size))
 }
 
+/** A completed disk read. Only rolling views need a live tail after the cutoff. */
+internal class LoadedChartWindow(
+    val points: Map<String, List<Entry>>,
+    val tailFrom: Float? = null,
+) {
+    fun withLiveTail(recent: Map<String, List<Entry>>, ids: Set<String>): Map<String, List<Entry>> {
+        val cutoff = tailFrom ?: return points
+        return ids.associateWith { id ->
+            points[id].orEmpty() + recent[id].orEmpty().filter { it.x >= cutoff }
+        }
+    }
+}
+
 @Composable
 fun LiveLineChart(
     chartData: Map<String, List<Entry>>,
@@ -64,33 +81,38 @@ fun LiveLineChart(
     normalize: Boolean = false,
     modifier: Modifier = Modifier,
     recording: DriveSampleLog? = null,
+    markers: List<Float> = emptyList(),
+    defaultWidth: Float = com.obdvis.android.AppSettings.DEFAULT_LIVE_SECONDS.toFloat(),
 ) {
-    val window = remember(recording) { LiveTimeWindow() }
+    val window = remember(recording, defaultWidth) { LiveTimeWindow(defaultWidth = defaultWidth) }
     var revision by remember(recording) { mutableIntStateOf(0) }
     var columns by remember { mutableIntStateOf(1) }
-    val latest = chartData.values.maxOfOrNull { it.lastOrNull()?.x ?: 0f } ?: 0f
+    val latest = maxOf(markers.lastOrNull() ?: 0f, chartData.values.maxOfOrNull { it.lastOrNull()?.x ?: 0f } ?: 0f)
     val currentData by rememberUpdatedState(chartData)
     val bounds = window.bounds(0f, latest)
     // Keep a disk-backed overview up to a two-minute boundary and draw the live tail
     // from the three-minute display cache. New samples do not trigger a full-drive scan.
-    val overviewCutoff = if (window.entireDrive) (latest / 120f).toLong() * 120f else 0f
+    val rollingHistory = window.entireDrive || (window.following && bounds.width > CHART_HISTORY_SECONDS)
+    val overviewCutoff = if (rollingHistory) (latest / 120f).toLong() * 120f else 0f
     val fromDisk = recording != null && when {
-        window.entireDrive -> overviewCutoff > 0f
-        else -> !window.following || bounds.width > 90f
+        rollingHistory -> overviewCutoff > 0f
+        else -> !window.following
     }
-    var historical by remember(recording, enabledPids, revision) { mutableStateOf(emptyMap<String, List<Entry>>()) }
-    var loadedCutoff by remember(recording, enabledPids, revision) { mutableFloatStateOf(0f) }
-    LaunchedEffect(recording, fromDisk, enabledPids, revision, columns, overviewCutoff) {
+    // Restart the read on release without discarding the last completed window.
+    val ids = remember(enabledPids) { enabledPids.mapTo(mutableSetOf()) { it.id } }
+    var loaded by remember(recording, ids, fromDisk) { mutableStateOf<LoadedChartWindow?>(null) }
+    LaunchedEffect(recording, defaultWidth, fromDisk, enabledPids, revision, columns, overviewCutoff) {
         if (recording == null || !fromDisk) return@LaunchedEffect
-        val ids = enabledPids.mapTo(mutableSetOf()) { it.id }
         suspend fun load(left: Float, right: Float) = withContext(Dispatchers.IO) {
             recording.window(left, right, ids, columns).mapValues { (_, points) ->
                 points.map { SensorEntry(it.seconds, it.value, it.startsSegment) }
             }
         }
-        if (window.entireDrive) {
-            historical = load(0f, overviewCutoff).mapValues { (_, points) -> points.dropLastWhile { it.x >= overviewCutoff } }
-            loadedCutoff = overviewCutoff
+        if (rollingHistory) {
+            val history = load(bounds.left, overviewCutoff).mapValues { (_, points) ->
+                points.dropLastWhile { it.x >= overviewCutoff }
+            }
+            loaded = LoadedChartWindow(history, overviewCutoff)
             return@LaunchedEffect
         }
         var loadedThrough = -1f
@@ -99,22 +121,15 @@ fun LiveLineChart(
             val visible = window.bounds(0f, end)
             val right = visible.left + visible.width
             // A pinned interval that is entirely in the past only needs one disk read.
-            if (loadedThrough <= right || window.following) {
-                historical = load(visible.left, right)
+            if (loadedThrough <= right) {
+                loaded = LoadedChartWindow(load(visible.left, right))
                 loadedThrough = end
             }
         }
     }
 
-    val displayed = when {
-        !fromDisk -> chartData
-        !window.entireDrive -> historical
-        else -> remember(historical, chartData, loadedCutoff, enabledPids) {
-            enabledPids.associate { pid ->
-                val tail = chartData[pid.id].orEmpty().filter { it.x >= loadedCutoff }
-                pid.id to (historical[pid.id].orEmpty() + tail)
-            }
-        }
+    val displayed = remember(loaded, chartData, ids) {
+        loaded?.withLiveTail(chartData, ids) ?: chartData
     }
 
     SensorChart(
@@ -124,7 +139,8 @@ fun LiveLineChart(
             window.release(left, right, end, initialLeft, initialRight)
             revision++
         },
-        showReset = !window.following || bounds.width != 90f,
+        markers = markers,
+        showReset = !window.following || bounds.width != defaultWidth,
         onReset = {
             window.reset()
             revision++
@@ -144,6 +160,7 @@ internal fun SensorChart(
     showReset: Boolean,
     onReset: () -> Unit,
     saved: Boolean = false,
+    markers: List<Float> = emptyList(),
 ) {
     var inspected by remember(if (saved) displayed else null, if (saved) bounds else null, normalize, enabledPids) { mutableStateOf<String?>(null) }
     Box(modifier) {
@@ -211,6 +228,7 @@ internal fun SensorChart(
                         }
                     })
                 }
+                chart.setEvents(markers)
                 chart.bind(displayed, enabledPids, normalize, bounds)
             },
             modifier = Modifier.fillMaxSize().onSizeChanged { if (it.width > 0) onResize(it.width) },
@@ -224,7 +242,7 @@ internal fun SensorChart(
                 modifier = Modifier.align(Alignment.TopEnd),
                 colors = IconButtonDefaults.iconButtonColors(containerColor = Background.copy(alpha = 0.85f)),
             ) {
-                Icon(Icons.Default.Refresh, contentDescription = if (saved) "Show entire drive" else "Reset chart to latest 90 seconds")
+                Icon(Icons.Default.Refresh, contentDescription = if (saved) "Show entire drive" else "Reset chart to default window")
             }
         }
     }
@@ -233,12 +251,29 @@ internal fun SensorChart(
 private class LiveChartView(context: Context, private val saved: Boolean) : LineChart(context) {
     var onGestureEnd: (Float, Float, Float, Float, Float) -> Unit = { _, _, _, _, _ -> }
     private var touching = false
+    private var pendingRender = false
     private var gestureLeft = 0f
     private var gestureRight = 0f
     private var samples = emptyMap<String, List<Entry>>()
     private var selected = emptySet<PidDefinition>()
     private var normalized = false
     private var bounds = ChartBounds(0f, 90f, 0f, 90f)
+
+    private var events = emptyList<Float>()
+
+    fun setEvents(markers: List<Float>) {
+        if (events == markers) return
+        events = markers
+        xAxis.removeAllLimitLines()
+        markers.forEachIndexed { index, seconds ->
+            xAxis.addLimitLine(LimitLine(seconds, "#${index + 1}").apply {
+                lineColor = EngineSignal.toArgb()
+                textColor = lineColor
+                lineWidth = 1.5f
+            })
+        }
+        invalidate()
+    }
 
     fun bind(values: Map<String, List<Entry>>, pids: Set<PidDefinition>, normalize: Boolean, viewport: ChartBounds) {
         if (samples === values && selected == pids && normalized == normalize && bounds == viewport) return
@@ -248,8 +283,12 @@ private class LiveChartView(context: Context, private val saved: Boolean) : Line
         selected = pids
         normalized = normalize
         bounds = viewport
-        if (!touching) {
-            if (dataChanged || data == null) render() else applyViewport()
+        if (touching) {
+            pendingRender = pendingRender || dataChanged
+        } else if (dataChanged || data == null) {
+            render()
+        } else {
+            applyViewport()
         }
     }
 
@@ -263,21 +302,35 @@ private class LiveChartView(context: Context, private val saved: Boolean) : Line
         val handled = super.dispatchTouchEvent(event)
         if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
             touching = false
-            if (lowestVisibleX != gestureLeft || highestVisibleX != gestureRight) {
-                onGestureEnd(lowestVisibleX, highestVisibleX, xAxis.axisMaximum, gestureLeft, gestureRight)
+            val left = lowestVisibleX
+            val right = highestVisibleX
+            if (right > left && (left != gestureLeft || right != gestureRight)) {
+                // MPAndroidChart already shows the final transform. Never redraw the
+                // pre-gesture bounds while Compose processes the new time window.
+                bounds = bounds.copy(left = left, width = right - left)
+                onGestureEnd(left, right, xAxis.axisMaximum, gestureLeft, gestureRight)
             }
-            render()
+            if (pendingRender) {
+                pendingRender = false
+                render()
+            }
         }
         return handled
     }
 
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        if (data?.entryCount == 0) {
+            val message = if (saved) "No readings in this interval" else "Waiting for selected sensor data…"
+            canvas.drawText(message, width / 2f, height / 2f, mInfoPaint)
+        }
+    }
+
     private fun render() {
-        if (normalized) {
-            axisLeft.axisMinimum = 0f
-            axisLeft.axisMaximum = 100f
-        } else {
-            axisLeft.resetAxisMinimum()
-            axisLeft.resetAxisMaximum()
+        if (selected.isEmpty()) {
+            setNoDataText("Choose sensors to start plotting")
+            clear()
+            return
         }
         val sets = mutableListOf<ILineDataSet>()
         for (pid in PidRegistry.all) {
@@ -297,10 +350,23 @@ private class LiveChartView(context: Context, private val saved: Boolean) : Line
                 }
             }
         }
-        if (sets.isEmpty()) {
-            setNoDataText(if (selected.isEmpty()) "Choose sensors to start plotting" else if (saved) "No readings in this interval" else "Waiting for selected sensor data…")
-            clear()
-            return
+        // MPAndroidChart ignores touch events when data is null. Keep an empty LineData
+        // in gaps, with finite Y bounds because there are no values to auto-scale.
+        val gap = sets.isEmpty()
+        axisLeft.isEnabled = !gap
+        if (gap || normalized) {
+            axisLeft.axisMinimum = 0f
+            axisLeft.axisMaximum = if (normalized) 100f else 1f
+        } else {
+            axisLeft.resetAxisMinimum()
+            axisLeft.resetAxisMaximum()
+        }
+        if (gap) {
+            axisRight.axisMinimum = 0f
+            axisRight.axisMaximum = 1f
+        } else {
+            axisRight.resetAxisMinimum()
+            axisRight.resetAxisMaximum()
         }
         xAxis.axisMinimum = bounds.minimum
         xAxis.axisMaximum = bounds.maximum
@@ -329,6 +395,6 @@ private class LiveChartView(context: Context, private val saved: Boolean) : Line
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        if (w > 0 && h > 0 && samples.isNotEmpty()) render()
+        if (w > 0 && h > 0 && selected.isNotEmpty()) render()
     }
 }

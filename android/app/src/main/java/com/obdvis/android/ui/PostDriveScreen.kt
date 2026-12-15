@@ -38,6 +38,11 @@ import com.obdvis.android.domain.health.SavedDrive
 import com.obdvis.android.domain.health.PostDriveData
 import com.obdvis.android.domain.health.WarmUpPhase.Companion.WARM_COOLANT_C
 import com.obdvis.android.ui.theme.*
+import com.obdvis.android.data.history.DriveRecording
+import com.obdvis.android.domain.PidRegistry
+import java.io.IOException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
 
@@ -103,13 +108,13 @@ fun PostDriveScreen(
                         DriveNameEditor(drive, onRename)
                     }
                 }
-                SessionOverviewCard(data)
+                SessionOverviewCard(data, drive.adapterName)
                 if (drive.hasSamples) {
                     OutlinedButton(onClick = { viewing = true }, modifier = Modifier.fillMaxWidth()) {
-                        Text("View recorded sensors")
+                        Text(if (drive.markers.isEmpty()) "View recorded sensors" else "View recorded sensors · ${drive.markers.size} marked")
                     }
                 }
-                PeakValuesCard(data)
+                PeakValuesCard(drive)
                 OperatingStatesCard(data)
                 WarmUpCard(data)
                 GForceCard(data)
@@ -160,7 +165,7 @@ private fun SummaryCard(
 }
 
 @Composable
-private fun SessionOverviewCard(data: PostDriveData) {
+private fun SessionOverviewCard(data: PostDriveData, adapter: String?) {
     val totalMinutes = TimeUnit.MILLISECONDS.toMinutes(data.durationMs)
     val hours = totalMinutes / 60
     val minutes = totalMinutes % 60
@@ -170,6 +175,7 @@ private fun SessionOverviewCard(data: PostDriveData) {
     }
 
     SummaryCard("Session") {
+        adapter?.let { Text("Adapter · $it", color = SubText) }
         MetricGrid(listOf(
             "Duration" to if (totalMinutes == 0L) "${data.durationMs / 1000}s" else durationText,
             "Average read rate" to (data.averageReadRateHz?.let { "%.1f Hz".format(it) } ?: "—"),
@@ -275,8 +281,9 @@ private fun WarmUpCard(data: PostDriveData) {
             Text("Time to ${WARM_COOLANT_C.toInt()} °C from $origin", Modifier.weight(1f), color = OnSurface)
             Text(timeToWarm, color = OnSurface)
         }
-        val unknownMs = (data.durationMs - durations.coldMs - durations.warmedUpMs).coerceAtLeast(0L)
-        val phases = listOf(
+        val unknownMs = (data.durationMs - durations.coldMs - durations.warmedUpMs - durations.beforeStartMs).coerceAtLeast(0L)
+        val phases = listOfNotNull(
+            if (durations.beforeStartMs > 0) Triple("Engine not started", durations.beforeStartMs, SubText) else null,
             Triple("Cold start", durations.coldMs, EngineSignal),
             Triple("Warmed up", durations.warmedUpMs, Success),
             Triple("Unknown", unknownMs, Border),
@@ -301,7 +308,9 @@ private fun WarmUpCard(data: PostDriveData) {
 }
 
 @Composable
-private fun PeakValuesCard(data: PostDriveData) {
+private fun PeakValuesCard(drive: SavedDrive) {
+    val data = drive.summary
+    var expanded by rememberSaveable(drive.id) { mutableStateOf(false) }
     SummaryCard("Peak readings") {
         MetricGrid(buildList {
             add("RPM" to (data.peakRpm?.let { "%,.0f".format(it) } ?: "—"))
@@ -309,6 +318,47 @@ private fun PeakValuesCard(data: PostDriveData) {
             add("Coolant" to (data.peakCoolantTempC?.let { "%.0f °C".format(it) } ?: "—"))
             data.peakOilTempC?.let { add("Oil" to "%.0f °C".format(it)) }
         }, columns = if (data.peakOilTempC == null) 3 else 2)
+        if (drive.hasSamples) {
+            TextButton(onClick = { expanded = !expanded }) {
+                Text(if (expanded) "Show less" else "Show all sensors")
+            }
+            if (expanded) SensorStatisticsTable(drive)
+        }
+    }
+}
+
+@Composable
+private fun SensorStatisticsTable(drive: SavedDrive) {
+    var result by remember(drive.id) { mutableStateOf<Result<DriveRecording>?>(null) }
+    LaunchedEffect(drive.id) {
+        result = withContext(Dispatchers.IO) {
+            try { Result.success(DriveRecording(drive)) }
+            catch (e: IOException) { Result.failure(e) }
+        }
+    }
+    val stats = result?.getOrNull()?.statistics
+    if (stats.isNullOrEmpty()) {
+        Text(when {
+            result == null -> "Reading sensors…"
+            result?.isFailure == true -> "Couldn’t read this recording."
+            else -> "No recorded sensors available."
+        }, color = SubText)
+        return
+    }
+    val sensors = PidRegistry.byId
+    for ((id, values) in stats) {
+        val pid = sensors[id]
+        HorizontalDivider(color = Border)
+        Text(listOfNotNull(pid?.name ?: id, pid?.unit?.takeIf { it.isNotBlank() }).joinToString(" · "),
+            style = MaterialTheme.typography.labelLarge)
+        Row(Modifier.fillMaxWidth()) {
+            for ((label, value) in listOf("Min" to values.minimum, "Avg" to values.average, "Max" to values.maximum)) {
+                Column(Modifier.weight(1f)) {
+                    Text(label, color = SubText, style = MaterialTheme.typography.labelSmall)
+                    Text("%.3f".format(value).trimEnd('0').trimEnd('.', ','), style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
     }
 }
 

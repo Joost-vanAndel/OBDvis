@@ -12,6 +12,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Flag
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import android.view.WindowManager
@@ -37,6 +39,7 @@ import com.obdvis.android.ui.theme.*
 fun DashboardScreen(viewModel: MainViewModel) {
     val connectionState by viewModel.connectionState.collectAsState()
     val latestValues by viewModel.latestValues.collectAsState()
+    val markers by viewModel.markers.collectAsState()
     val recording by viewModel.recording.collectAsState()
     val chartData by viewModel.chartData.collectAsState()
     val normalizeChart by viewModel.normalizeChart.collectAsState()
@@ -103,7 +106,17 @@ fun DashboardScreen(viewModel: MainViewModel) {
                     onEndDrive = viewModel::disconnect,
                     onExportCsv = { exportCsv("obd_session.csv") },
                     canExportCsv = recording != null,
-                )
+                ) {
+                    if (activeTab == ActiveTab.LIVE) {
+                        FilledTonalIconButton(onClick = viewModel::markEvent, enabled = recording != null) {
+                            BadgedBox(badge = {
+                                if (markers.isNotEmpty()) Badge { Text(markers.size.toString()) }
+                            }) {
+                                Icon(Icons.Default.Flag, "Mark event")
+                            }
+                        }
+                    }
+                }
                 HorizontalDivider(color = Border)
             }
 
@@ -175,7 +188,9 @@ fun DashboardScreen(viewModel: MainViewModel) {
                             viewModel::renameSensorSet, viewModel::deleteSelectedSensorSet, viewModel::saveSensorSetChanges, modifier)
                     },
                 ) { chartModifier ->
-                    LiveLineChart(chartData, sets.enabledPids, normalizeChart, chartModifier.padding(8.dp), recording)
+                    val seconds by viewModel.liveSeconds.collectAsState()
+                    LiveLineChart(chartData, sets.enabledPids, normalizeChart, chartModifier.padding(8.dp),
+                        recording, markers, seconds.toFloat())
                 }
             }
             HorizontalDivider(color = Border)

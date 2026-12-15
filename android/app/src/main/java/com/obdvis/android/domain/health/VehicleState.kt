@@ -74,8 +74,17 @@ data class VehicleState(
     /** PID 0x01 bytes C+D packed: high byte = availability mask, low byte = incomplete mask. */
     val monitorReadinessPacked: Float? = null,
     val electricDrive: Boolean = false,
+    val driveStarted: Boolean = false,
 ) {
-    val warmUpPhase: WarmUpPhase get() = WarmUpPhase.fromCoolant(coolantTempC)
+    val warmUpPhase: WarmUpPhase get() {
+        val phase = WarmUpPhase.fromCoolant(coolantTempC)
+        if (driveStarted || (speedKph ?: 0f) >= 5f) return phase
+        return when {
+            rpm == 0f -> WarmUpPhase.NOT_STARTED
+            rpm == null && phase == WarmUpPhase.COLD_START -> WarmUpPhase.UNKNOWN
+            else -> phase
+        }
+    }
 
     /** True when RPM data is available and above cranking threshold. */
     val engineOn: Boolean get() = (rpm ?: 0f) > 100f

@@ -402,7 +402,7 @@ private fun DrivingStateChip(
             when (phase) {
                 WarmUpPhase.COLD_START -> StateChip(phase.label, EngineSignal)
                 WarmUpPhase.WARMED_UP -> StateChip(phase.label, Success)
-                WarmUpPhase.UNKNOWN -> Text(phase.label, style = MaterialTheme.typography.labelSmall, color = SubText)
+                WarmUpPhase.NOT_STARTED, WarmUpPhase.UNKNOWN -> Text(phase.label, style = MaterialTheme.typography.labelSmall, color = SubText)
             }
         }
         StateChip(state.label, state.displayColor, Modifier.semantics { contentDescription = "Driving state: ${state.label}" })

@@ -1,7 +1,9 @@
 package com.obdvis.android.ui.components
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.core.animateDpAsState
+import android.content.res.Configuration
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.draw.alpha
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -44,40 +46,49 @@ fun SensorSidebar(
     var selecting by rememberSaveable { mutableStateOf(false) }
     BackHandler(enabled = selecting) { selecting = false }
     BoxWithConstraints(modifier) {
-        val chartHeight by animateDpAsState(
-            if (selecting) 0.dp else maxHeight - (maxHeight * 0.4f).coerceIn(96.dp, 216.dp).coerceAtMost(maxHeight),
-            label = "Sensor panel height",
-        )
-        Column(Modifier.fillMaxSize()) {
-            Box(Modifier.fillMaxWidth().height(chartHeight).clipToBounds()) {
-                chart(Modifier.fillMaxSize())
-            }
-            Column(Modifier.fillMaxSize().background(Surface).padding(horizontal = AppSpace.sm)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(AppSpace.xs)) {
-                    setPicker(Modifier.weight(1f))
-                    TextButton(onClick = { selecting = !selecting }) {
-                        Column {
-                            Text(if (selecting) "Done" else "Sensors (${enabledPids.size})")
-                            Text(
-                                if (rates == null) "Last in view" else "%.1f Hz total".format(rates.values.sum()),
-                                style = MaterialTheme.typography.labelSmall, color = SubText,
-                            )
-                        }
-                        Icon(if (selecting) Icons.Default.ExpandMore else Icons.Default.ExpandLess, null)
+        val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val side = landscape && !selecting
+        val panelWidth = (maxWidth * 0.4f).coerceIn(270.dp, 340.dp).coerceAtMost(maxWidth)
+        val panelHeight = (maxHeight * 0.4f).coerceIn(100.dp, 216.dp).coerceAtMost(maxHeight)
+        val panel = when {
+            selecting -> Modifier.fillMaxSize()
+            side -> Modifier.width(panelWidth).fillMaxHeight()
+            else -> Modifier.fillMaxWidth().height(panelHeight).align(Alignment.BottomCenter)
+        }
+        // Keep the chart composed so opening the picker preserves pan and zoom.
+        val plot = when {
+            selecting -> Modifier.size(0.dp)
+            side -> Modifier.fillMaxSize().padding(start = panelWidth)
+            else -> Modifier.fillMaxSize().padding(bottom = panelHeight)
+        }
+        Box(plot.clipToBounds()) { chart(Modifier.fillMaxSize()) }
+        val count = if (rates == null) enabledPids.size.toString()
+            else "${enabledPids.count { (rates[it.id] ?: 0f) > 0f }}/${enabledPids.size}"
+        Column(panel.background(Surface).padding(horizontal = AppSpace.sm)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(AppSpace.xs)) {
+                setPicker(Modifier.weight(1f))
+                TextButton(onClick = { selecting = !selecting }) {
+                    Column {
+                        Text(if (selecting) "Done" else if (side) "PIDs $count" else "Sensors ($count)")
+                        Text(
+                            if (rates == null) "Last in view" else "%.1f Hz total".format(rates.values.sum()),
+                            style = MaterialTheme.typography.labelSmall, color = SubText,
+                        )
                     }
-                    if (!selecting) FilterChip(selected = normalizeChart, onClick = onToggleNormalize,
-                        label = { Text("%") }, modifier = Modifier.semantics { contentDescription = "Normalize chart to percent" })
+                    Icon(if (selecting) Icons.Default.ExpandMore else Icons.Default.ExpandLess, null)
                 }
-                if (selecting) {
-                    SensorPicker(pids, enabledPids, latestValues, rates, onToggle, onSetEnabled)
-                } else {
-                    val plotted = remember(pids, enabledPids, latestValues.keys, rates == null) {
-                        pids.filter { it in enabledPids && (rates == null || it.id in latestValues) }
-                    }
-                    LazyColumn {
-                        items(plotted, key = { it.id }) { pid ->
-                            SensorReading(pid, latestValues[pid.id], rates?.let { it[pid.id] ?: 0f })
-                        }
+                if (!selecting) FilterChip(selected = normalizeChart, onClick = onToggleNormalize,
+                    label = { Text("%") }, modifier = Modifier.semantics { contentDescription = "Normalize chart to percent" })
+            }
+            if (selecting) {
+                SensorPicker(pids, enabledPids, latestValues, rates, onToggle, onSetEnabled)
+            } else {
+                val plotted = remember(pids, enabledPids, latestValues.keys, rates == null) {
+                    pids.filter { it in enabledPids && (rates == null || it.id in latestValues) }
+                }
+                LazyColumn {
+                    items(plotted, key = { it.id }) { pid ->
+                        SensorReading(pid, latestValues[pid.id], rates?.let { it[pid.id] ?: 0f })
                     }
                 }
             }
@@ -155,7 +166,7 @@ private fun SensorPicker(
 
 @Composable
 private fun SensorReading(pid: PidDefinition, value: Float?, rate: Float?, modifier: Modifier = Modifier, showPid: Boolean = false) {
-    Row(modifier.fillMaxWidth().heightIn(min = if (showPid) AppSpace.touch else 34.dp),
+    Row(modifier.alpha(if (rate == 0f) 0.45f else 1f).fillMaxWidth().heightIn(min = if (showPid) AppSpace.touch else 34.dp),
         horizontalArrangement = Arrangement.spacedBy(AppSpace.xs), verticalAlignment = Alignment.CenterVertically) {
         Spacer(Modifier.size(8.dp).background(pid.color, CircleShape))
         Column(Modifier.weight(1f)) {

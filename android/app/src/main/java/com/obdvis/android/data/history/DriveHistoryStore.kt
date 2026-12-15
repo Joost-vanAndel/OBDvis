@@ -216,7 +216,7 @@ class DriveHistoryStore(
 
 private object DriveRecordCodec {
     private const val MAGIC = 0x4F424448 // "OBDH"
-    private const val VERSION = 8
+    private const val VERSION = 9
     private const val MAX_STRING_BYTES = 10 * 1024 * 1024
     private const val MAX_COLLECTION_SIZE = 10_000
 
@@ -275,8 +275,11 @@ private object DriveRecordCodec {
             output.writeLong(it.warmedUpMs)
             output.writeNullableLong(it.timeToWarmMs)
             output.writeBoolean(it.timedFromSessionStart)
+            output.writeLong(it.beforeStartMs)
         }
         output.writeString(drive.name.orEmpty())
+        output.writeString(drive.adapterName.orEmpty())
+        output.writeList(drive.markers) { writeFloat(it) }
     }
 
     fun read(input: DataInputStream): SavedDrive {
@@ -345,6 +348,7 @@ private object DriveRecordCodec {
                 warmedUpMs = extras.readLong(),
                 timeToWarmMs = if (version >= 6) extras.readNullableLong() else null,
                 timedFromSessionStart = if (version >= 7) extras.readBoolean() else version == 6,
+                beforeStartMs = if (version >= 9) extras.readLong() else 0L,
             )
         } else null
 
@@ -367,6 +371,8 @@ private object DriveRecordCodec {
             ),
             csvContent = csvContent,
             name = if (version >= 8) extras.readString().ifEmpty { null } else null,
+            adapterName = if (version >= 9) extras.readString().ifEmpty { null } else null,
+            markers = if (version >= 9) extras.readList { readFloat() } else emptyList(),
         )
     }
 
