@@ -17,7 +17,7 @@ Captured in demo mode with simulated sensor readings and fault codes. Select a s
 
 | Overview | Live chart | Health | DTCs | Post-drive |
 |---|---|---|---|---|
-| [<img src="screenshots/overview.png" alt="RPM and speed gauges with temperature readings and G-force" width="180">](screenshots/overview.png) | [<img src="screenshots/live-chart.png" alt="Normalized traces for the five sensors in the Engine set" width="180">](screenshots/live-chart.png) | [<img src="screenshots/health.png" alt="Vehicle health findings and emissions readiness monitors" width="180">](screenshots/health.png) | [<img src="screenshots/dtcs.png" alt="Stored fault codes P0300 and P0420" width="180">](screenshots/dtcs.png) | [<img src="screenshots/post-drive.png" alt="Drive summary with recorded trip statistics" width="180">](screenshots/post-drive.png) |
+| [<img src="screenshots/overview.png" alt="RPM and speed gauges with temperature readings and G-force" width="180">](screenshots/overview.png) | [<img src="screenshots/live-chart.png" alt="Normalized traces for the five sensors in the Engine set" width="180">](screenshots/live-chart.png) | [<img src="screenshots/health.png" alt="Health findings showing fault codes and a possible charging issue at 12.2 V" width="180">](screenshots/health.png) | [<img src="screenshots/dtcs.png" alt="Stored fault codes P0300 and P0420" width="180">](screenshots/dtcs.png) | [<img src="screenshots/post-drive.png" alt="Drive summary with recorded trip statistics" width="180">](screenshots/post-drive.png) |
 
 [Earlier UI redesign previews and validation notes (0.1.13)](docs/ui-redesign/README.md)
 
