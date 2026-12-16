@@ -56,8 +56,16 @@ class AppSettings(context: Context) {
     }
 
     var backgroundCheckIntervalMs: Long
-        get() = prefs.getLong("bg_check_interval_ms", DEFAULT_BG_INTERVAL_MS)
+        get() = prefs.getLong("bg_check_interval_ms", DEFAULT_BG_INTERVAL_MS).coerceAtLeast(DEFAULT_BG_INTERVAL_MS)
         set(v) { prefs.edit().putLong("bg_check_interval_ms", v).apply() }
+
+    var requestedDriveNotification: Boolean
+        get() = prefs.getBoolean("requested_drive_notification", false)
+        set(v) { prefs.edit().putBoolean("requested_drive_notification", v).apply() }
+
+    var autoDtcRead: Boolean
+        get() = prefs.getBoolean("auto_dtc_read", false)
+        set(v) { prefs.edit().putBoolean("auto_dtc_read", v).apply() }
 
     var notificationsEnabled: Boolean
         get() = prefs.getBoolean("notifications_enabled", false)
@@ -71,6 +79,6 @@ class AppSettings(context: Context) {
 
     companion object {
         const val DEFAULT_LIVE_SECONDS = 90
-        const val DEFAULT_BG_INTERVAL_MS = 120_000L // 2 minutes
+        const val DEFAULT_BG_INTERVAL_MS = 1_000L
     }
 }

@@ -34,7 +34,7 @@ fun SettingsScreen(viewModel: MainViewModel, onBack: () -> Unit) {
     val context = LocalContext.current
 
     // Local text state for the interval field; sync from ViewModel when it changes externally
-    var intervalText by remember(bgCheckIntervalMs) {
+    var intervalText by remember {
         mutableStateOf((bgCheckIntervalMs / 1000L).toString())
     }
 
@@ -93,14 +93,14 @@ fun SettingsScreen(viewModel: MainViewModel, onBack: () -> Unit) {
                 }
                 SettingsSection(title = "Background health checks") {
                     Text(
-                        "How often to check vehicle health while the app is in the background",
+                        "1 second = continuous (default). Longer intervals reduce analysis work but may miss short events. Sensor recording continues at full speed.",
                         style = MaterialTheme.typography.bodySmall,
                         color = SubText,
                     )
                     Spacer(Modifier.height(12.dp))
 
                     val seconds = intervalText.toLongOrNull()
-                    val isError = seconds == null || seconds < 1
+                    val isError = seconds == null || seconds !in 1..Long.MAX_VALUE / 1000L
 
                     OutlinedTextField(
                         value = intervalText,
@@ -108,7 +108,7 @@ fun SettingsScreen(viewModel: MainViewModel, onBack: () -> Unit) {
                             val filtered = raw.filter { it.isDigit() }
                             intervalText = filtered
                             val s = filtered.toLongOrNull()
-                            if (s != null && s >= 1) viewModel.updateBgCheckInterval(s * 1000L)
+                            if (s != null && s in 1..Long.MAX_VALUE / 1000L) viewModel.updateBgCheckInterval(s * 1000L)
                         },
                         label = { Text("Interval (seconds)", color = SubText) },
                         isError = isError,
@@ -126,6 +126,31 @@ fun SettingsScreen(viewModel: MainViewModel, onBack: () -> Unit) {
                         ),
                         modifier = Modifier.fillMaxWidth(),
                     )
+                }
+
+                HorizontalDivider(color = Border)
+
+                SettingsSection(title = "Fault codes") {
+                    val autoDtcRead by viewModel.autoDtcRead.collectAsState()
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Automatic DTC reads", style = MaterialTheme.typography.bodyMedium, color = OnSurface)
+                            Text(
+                                "Read stored and pending codes during health checks, at most once every 5 minutes. You can always read codes manually on the DTC tab.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SubText,
+                            )
+                        }
+                        Switch(
+                            modifier = Modifier.padding(start = AppSpace.md).semantics { contentDescription = "Automatic DTC reads" },
+                            checked = autoDtcRead,
+                            onCheckedChange = viewModel::updateAutoDtcRead,
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Primary,
+                                checkedTrackColor = Primary.copy(alpha = 0.4f),
+                            ),
+                        )
+                    }
                 }
 
                 HorizontalDivider(color = Border)

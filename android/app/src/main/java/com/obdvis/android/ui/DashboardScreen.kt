@@ -65,7 +65,6 @@ fun DashboardScreen(viewModel: MainViewModel) {
         showFocusModes = false
         if (tab == ActiveTab.HEALTH && fuelTrimFocused) viewModel.setFuelTrimFocused(false)
         viewModel.setActiveTab(tab)
-        if (tab == ActiveTab.DTC) viewModel.readDtcs()
     }
 
     BackHandler(enabled = showSettings) { showSettings = false }

@@ -48,7 +48,27 @@ Captured in demo mode with simulated sensor readings and fault codes. Select a s
 - Bluetooth ELM327 connection flow, a built-in demo mode, and read-only Android Auto views
   for key sensors and health findings.
 
+## Background recording
+
+During a Bluetooth drive you can lock the phone or switch apps. A foreground service
+keeps the session active and a partial wake lock keeps the CPU awake in the background.
+Allow notifications to see the adapter, elapsed time and active findings. Tap the
+notification to return to the dashboard. Use **End Drive** in the app to finish.
+Removing the app from Recents or force-stopping it can interrupt recording.
+
+Background health checks run every second by default after startup. Under **Settings →
+Background health checks**, increase the interval to reduce CPU work. This can delay
+alerts or miss brief events. Bluetooth polling continues at full speed, so battery
+savings may be limited. G-force tracking pauses while the app is in the background.
+Demo mode does not start the Bluetooth service or acquire a wake lock.
+
 ## Diagnostics
+
+Health checks run every second on Overview, Live, DTCs and Health with Auto enabled.
+Automatic DTC reads are off by default. Use **Read DTCs** on the DTC tab or turn on
+**Settings → Fault codes → Automatic DTC reads**. When enabled, the next health check
+reads codes if at least five minutes have passed since the last read in this session
+or no read has been attempted yet. Clearing codes still triggers a verification read.
 
 OBDvis keeps diagnostic logic deterministic and inspectable. Fresh sensor readings are held
 in a local rolling buffer, then evaluated against explicit thresholds and real elapsed-time

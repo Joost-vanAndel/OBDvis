@@ -8,7 +8,7 @@ import android.content.Intent
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import com.obdvis.android.domain.health.DiagnosticFinding
-import com.obdvis.android.domain.health.DiagnosticSummary
+
 
 class NotificationHelper(context: Context) {
     private val ctx = context.applicationContext
@@ -18,7 +18,7 @@ class NotificationHelper(context: Context) {
     companion object {
         const val CHANNEL_ID = "obdvis_health"
         const val CHANNEL_ID_STANDING = "obdvis_standing"
-        private const val STANDING_NOTIF_ID = 1
+        const val STANDING_NOTIF_ID = Int.MAX_VALUE
     }
 
     init {
@@ -35,25 +35,14 @@ class NotificationHelper(context: Context) {
                 "Connection Status",
                 NotificationManager.IMPORTANCE_LOW,
             ).apply {
-                description = "Shown while OBDvis is connected and running in the background"
+                description = "Shown while OBDvis is connected"
                 setShowBadge(false)
             }
             manager.createNotificationChannel(standingChannel)
         }
     }
 
-    fun showStandingNotification(deviceName: String, summary: DiagnosticSummary? = null) {
-        val body = when {
-            summary == null -> "Monitoring…"
-            summary.findings.isEmpty() -> "No issues detected"
-            else -> {
-                val worst = summary.findings.maxByOrNull { it.severity.ordinal }!!
-                if (summary.findings.size == 1) worst.title
-                else "${summary.findings.size} findings · worst: ${worst.severity.name.lowercase().replaceFirstChar { it.uppercase() }}"
-            }
-        }
-
-        val launchIntent = Intent(ctx, MainActivity::class.java).apply {
+    internal fun driveNotification(status: DriveStatus): android.app.Notification {        val launchIntent = Intent(ctx, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
         val pendingIntent = PendingIntent.getActivity(
@@ -61,19 +50,20 @@ class NotificationHelper(context: Context) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val notification = NotificationCompat.Builder(ctx, CHANNEL_ID_STANDING)
+        return NotificationCompat.Builder(ctx, CHANNEL_ID_STANDING)
             .setSmallIcon(android.R.drawable.ic_menu_compass)
-            .setContentTitle("Connected to $deviceName")
-            .setContentText(body)
+            .setContentTitle(if (status.startedMs == null) "Connecting to ${status.device}" else "Connected to ${status.device}")
+            .setContentText(status.message)
+            .apply { status.startedMs?.let { setWhen(it).setUsesChronometer(true) } }
+            .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setContentIntent(pendingIntent)
             .setOnlyAlertOnce(true)
             .build()
-        manager.notify(STANDING_NOTIF_ID, notification)
     }
 
-    fun cancelStandingNotification() {
-        manager.cancel(STANDING_NOTIF_ID)
+    internal fun updateDriveNotification(status: DriveStatus) {
+        manager.notify(STANDING_NOTIF_ID, driveNotification(status))
     }
 
     fun notifyFindings(findings: List<DiagnosticFinding>) {
@@ -82,7 +72,7 @@ class NotificationHelper(context: Context) {
         val body = if (findings.size > 1) "${findings.size} findings detected" else worst.description
 
         val launchIntent = Intent(ctx, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
         val pendingIntent = PendingIntent.getActivity(
             ctx, 0, launchIntent,
