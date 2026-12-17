@@ -170,9 +170,15 @@ class MainViewModel(
 
     private val notifiedFindingIds = mutableSetOf<String>()
 
+    @Synchronized
     fun setForegrounded(foreground: Boolean) {
         _appForegrounded.value = foreground
         app?.driveStatus?.update { it?.copy(background = !foreground) }
+        if (foreground) {
+            notificationHelper?.cancelDemoNotification()
+        } else if (isDemoSession && _connectionState.value is ConnectionState.Connected) {
+            notificationHelper?.showDemoNotification(sessionStartMs)
+        }
         updateHealthSchedule()
     }
 
@@ -438,12 +444,17 @@ class MainViewModel(
         if (generation != sessionGeneration) return
         stream = null
         activeSession = null
-        app?.driveStatus?.value = null
+        clearDriveStatus()
         bgHealthJob?.cancel()
         driveCheckpointJob?.cancel()
         closeRecording()
         capturePostDriveIfEligible()
         if (_connectionState.value !is ConnectionState.Error) _connectionState.value = ConnectionState.Disconnected
+    }
+
+    private fun clearDriveStatus() {
+        app?.driveStatus?.value = null
+        if (isDemoSession) notificationHelper?.cancelDemoNotification()
     }
 
     private fun closeRecording() {
@@ -574,7 +585,7 @@ class MainViewModel(
         sessionJob?.cancel()
         sessionJob = null
         activeSession = null
-        app?.driveStatus?.value = null
+        clearDriveStatus()
         stream?.close()
         stream = null
         closeRecording()

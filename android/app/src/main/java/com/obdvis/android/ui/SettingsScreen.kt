@@ -2,8 +2,11 @@ package com.obdvis.android.ui
 
 import com.obdvis.android.ui.components.AppHeader
 import android.Manifest
+import android.content.Intent
+import android.net.Uri
 import android.content.pm.PackageManager
 import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.selection.selectable
@@ -156,6 +159,22 @@ fun SettingsScreen(viewModel: MainViewModel, onBack: () -> Unit) {
                 HorizontalDivider(color = Border)
 
                 SettingsSection(title = "Notifications") {
+                    Text(
+                        "The drive notification stays active during Bluetooth drives and appears in the background during demos. Allow notifications and enable Connection Status in Android.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SubText,
+                    )
+                    TextButton(onClick = {
+                        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                        } else {
+                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
+                        }
+                        context.startActivity(intent)
+                    }) {
+                        Text("Open Android notification settings")
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,

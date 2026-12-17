@@ -119,7 +119,7 @@ class MainActivity : ComponentActivity() {
             val requestNotification = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
             LaunchedEffect(connectionState) {
                 if (Build.VERSION.SDK_INT >= 33 && connectionState is ConnectionState.Connected &&
-                    !viewModel.isDemoSession && !appSettings.requestedDriveNotification &&
+                    !appSettings.requestedDriveNotification &&
                     checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
                 ) {
                     appSettings.requestedDriveNotification = true

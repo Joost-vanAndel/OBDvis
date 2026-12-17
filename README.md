@@ -60,7 +60,10 @@ Background health checks run every second by default after startup. Under **Sett
 Background health checks**, increase the interval to reduce CPU work. This can delay
 alerts or miss brief events. Bluetooth polling continues at full speed, so battery
 savings may be limited. G-force tracking pauses while the app is in the background.
-Demo mode does not start the Bluetooth service or acquire a wake lock.
+Demo mode shows an ongoing notification in the background without starting the
+Bluetooth service or acquiring a wake lock. If the notification is missing, open
+**Settings → Notifications → Open Android notification settings** and allow
+**Connection Status**. The **Notify on findings** switch only controls separate alerts.
 
 ## Diagnostics
 

@@ -46,7 +46,8 @@ class DriveService : Service() {
                     cancel()
                     return@collect
                 }
-                if (previous?.copy(background = status.background) != status) {
+                // Repost on background entry even if the last finding hasn't changed.
+                if (previous != status) {
                     notifications.updateDriveNotification(status)
                 }
                 setRecordingAwake(status.background && status.startedMs != null)
