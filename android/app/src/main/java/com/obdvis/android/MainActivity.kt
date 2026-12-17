@@ -1,5 +1,9 @@
 package com.obdvis.android
 
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import android.content.Context
 import android.content.pm.PackageManager
 import android.hardware.Sensor
@@ -103,11 +107,6 @@ class MainActivity : ComponentActivity() {
         sensorManager.unregisterListener(rotationVectorListener)
     }
 
-    override fun onDestroy() {
-        notificationHelper.cancelStandingNotification()
-        super.onDestroy()
-    }
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -117,6 +116,16 @@ class MainActivity : ComponentActivity() {
             }
 
             val connectionState by viewModel.connectionState.collectAsState()
+            val requestNotification = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+            LaunchedEffect(connectionState) {
+                if (Build.VERSION.SDK_INT >= 33 && connectionState is ConnectionState.Connected &&
+                    !appSettings.requestedDriveNotification &&
+                    checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    appSettings.requestedDriveNotification = true
+                    requestNotification.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            }
             val postDrive by viewModel.postDrive.collectAsState()
             val driveHistory by viewModel.driveHistory.collectAsState()
             var showDriveHistory by remember { mutableStateOf(false) }

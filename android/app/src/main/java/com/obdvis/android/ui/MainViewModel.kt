@@ -2,6 +2,12 @@ package com.obdvis.android.ui
 
 import android.annotation.SuppressLint
 import android.app.Application
+import android.content.Intent
+import androidx.core.content.ContextCompat
+import com.obdvis.android.DriveService
+import com.obdvis.android.DriveStatus
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.content.Context
@@ -67,6 +73,22 @@ import java.util.UUID
 
 enum class ActiveTab { OVERVIEW, LIVE, HEALTH, DTC }
 
+internal data class HealthSchedule(val background: Boolean, val intervalMs: Long) {
+    suspend fun awaitNextCheck(schedule: StateFlow<HealthSchedule>) {
+        withTimeoutOrNull(intervalMs) { schedule.first { it != this@HealthSchedule } }
+    }
+}
+
+internal fun healthSchedule(foreground: Boolean, tab: ActiveTab, auto: Boolean, backgroundMs: Long) =
+    HealthSchedule(!foreground, when {
+        !foreground -> backgroundMs
+        tab == ActiveTab.HEALTH && !auto -> PAUSED_HEALTH_CHECK_INTERVAL_MS
+        else -> CONTINUOUS_HEALTH_CHECK_INTERVAL_MS
+    })
+
+internal fun autoDtcReadDue(enabled: Boolean, lastReadMs: Long?, nowMs: Long) =
+    enabled && (lastReadMs == null || nowMs - lastReadMs >= 5 * 60_000L)
+
 private val SPP_UUID: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
 private const val MIN_CHART_ENTRIES = 600
 internal const val CHART_HISTORY_SECONDS = 180f
@@ -76,7 +98,7 @@ private const val ENGINE_OFF_DELAY_MS = 5_000L
 private const val VEHICLE_STOPPED_KPH = 5f
 private const val MAX_VEHICLE_STATE_HISTORY = 300
 private const val CONTINUOUS_HEALTH_CHECK_INTERVAL_MS = 1_000L
-private const val PERIODIC_FOREGROUND_HEALTH_CHECK_INTERVAL_MS = 30_000L
+private const val PAUSED_HEALTH_CHECK_INTERVAL_MS = 30_000L
 private const val DRIVE_CHECKPOINT_INTERVAL_MS = 15_000L
 private val FUEL_TRIM_PIDS = listOf("stft", "ltft", "stft2", "ltft2")
     .mapNotNull { PidRegistry.byId[it] }
@@ -99,7 +121,8 @@ class MainViewModel(
     private val _pastFindings = MutableStateFlow<List<FindingRecord>>(emptyList())
     val pastFindings = _pastFindings.asStateFlow()
 
-    private val sharedAutoState = (application as? OBDVisApp)?.sharedAutoState
+    private val app = application as? OBDVisApp
+    private val sharedAutoState = app?.sharedAutoState
 
     private val _connectionState = MutableStateFlow<ConnectionState>(ConnectionState.Disconnected)
     val connectionState: StateFlow<ConnectionState> = _connectionState.asStateFlow()
@@ -129,6 +152,14 @@ class MainViewModel(
     )
     val bgCheckIntervalMs: StateFlow<Long> = _bgCheckIntervalMs.asStateFlow()
 
+    private val _autoDtcRead = MutableStateFlow(appSettings?.autoDtcRead ?: false)
+    val autoDtcRead = _autoDtcRead.asStateFlow()
+
+    fun updateAutoDtcRead(enabled: Boolean) {
+        appSettings?.autoDtcRead = enabled
+        _autoDtcRead.value = enabled
+    }
+
     private val _notificationsEnabled = MutableStateFlow(appSettings?.notificationsEnabled ?: false)
     val notificationsEnabled: StateFlow<Boolean> = _notificationsEnabled.asStateFlow()
 
@@ -139,20 +170,31 @@ class MainViewModel(
 
     private val notifiedFindingIds = mutableSetOf<String>()
 
+    @Synchronized
     fun setForegrounded(foreground: Boolean) {
         _appForegrounded.value = foreground
-        val connected = _connectionState.value
-        if (!foreground && connected is ConnectionState.Connected) {
-            notificationHelper?.showStandingNotification(connected.deviceName)
-        } else {
-            notificationHelper?.cancelStandingNotification()
+        app?.driveStatus?.update { it?.copy(background = !foreground) }
+        if (foreground) {
+            notificationHelper?.cancelDemoNotification()
+        } else if (isDemoSession && _connectionState.value is ConnectionState.Connected) {
+            notificationHelper?.showDemoNotification(sessionStartMs)
         }
+        updateHealthSchedule()
     }
 
     fun updateBgCheckInterval(ms: Long) {
+        require(ms >= 1_000L)
         appSettings?.backgroundCheckIntervalMs = ms
         _bgCheckIntervalMs.value = ms
-        if (activeSession != null) startBackgroundChecks()
+        updateHealthSchedule()
+    }
+
+    private val schedule = MutableStateFlow(HealthSchedule(false, CONTINUOUS_HEALTH_CHECK_INTERVAL_MS))
+
+    private fun updateHealthSchedule() {
+        schedule.value = healthSchedule(
+            _appForegrounded.value, _activeTab.value, _healthAutoUpdateEnabled.value, _bgCheckIntervalMs.value
+        )
     }
 
     fun updateNotificationsEnabled(enabled: Boolean) {
@@ -177,12 +219,12 @@ class MainViewModel(
             _healthAutoUpdateEnabled.value = false
         } else {
             _healthAutoUpdateEnabled.value = true
-            if (activeSession != null) startBackgroundChecks(skipSettle = true)
         }
+        updateHealthSchedule()
     }
 
     private fun pidsForActiveTab(): List<PidDefinition> = when {
-        _fuelTrimFocused.value -> FUEL_TRIM_PIDS
+        _fuelTrimFocused.value && _appForegrounded.value -> FUEL_TRIM_PIDS
         _activeTab.value == ActiveTab.LIVE && _appForegrounded.value -> _liveSensorSets.value.enabledPids.toList()
         else -> PidRegistry.health
     }
@@ -255,76 +297,40 @@ class MainViewModel(
         }.sortedByDescending { it.isLastAdapter }
     }
 
-    private fun startBackgroundChecks(skipSettle: Boolean = false) {
+    private fun startBackgroundChecks() {
         bgHealthJob?.cancel()
         bgHealthJob = viewModelScope.launch {
-            var lastDtcMs = 0L
-            if (!skipSettle) delay(10_000L)
+            // Opening Health explicitly can request the first analysis during warm-up.
+            withTimeoutOrNull(10_000L) { _healthAutoUpdateEnabled.first { it } }
             while (isActive) {
-                val inForeground = _appForegrounded.value
-                val onOverview = _activeTab.value == ActiveTab.OVERVIEW
-                val onHealthTab = _activeTab.value == ActiveTab.HEALTH
-                val onDtcTab = _activeTab.value == ActiveTab.DTC
-
-                val session = activeSession
-                when {
-                    inForeground && (onOverview ||
-                        (onHealthTab && _healthAutoUpdateEnabled.value)) -> {
-                        if (session != null) {
-                            lastDtcMs = performHealthCheck(session, lastDtcMs)
-                            delay(CONTINUOUS_HEALTH_CHECK_INTERVAL_MS)
-                        } else {
-                            delay(500L)
-                        }
-                    }
-                    inForeground && onDtcTab -> {
-                        if (session != null) lastDtcMs = performHealthCheck(session, lastDtcMs)
-                        delay(PERIODIC_FOREGROUND_HEALTH_CHECK_INTERVAL_MS)
-                    }
-                    !inForeground -> {
-                        delay(_bgCheckIntervalMs.value)
-                        if (session != null && isActive) {
-                            val prevActiveIds = _activeFindings.value
-                                .filter { it.value.status == FindingStatus.ACTIVE }.keys
-                            lastDtcMs = performHealthCheck(session, lastDtcMs)
-                            val newlyActive = _activeFindings.value
-                                .filter { (id, r) -> r.status == FindingStatus.ACTIVE && id !in prevActiveIds }
-                                .values.map { it.finding }
-                            maybeNotify(newlyActive)
-                            val connected = _connectionState.value
-                            if (connected is ConnectionState.Connected) {
-                                val latestSummary = _healthState.value
-                                if (latestSummary is HealthState.Ready) {
-                                    notificationHelper?.showStandingNotification(connected.deviceName, latestSummary.summary)
-                                }
-                            }
-                        }
-                    }
-                    else -> {
-                        if (session != null) lastDtcMs = performHealthCheck(session, lastDtcMs)
-                        delay(PERIODIC_FOREGROUND_HEALTH_CHECK_INTERVAL_MS)
-                    }
+                val session = activeSession ?: break
+                val current = schedule.value
+                val previous = _activeFindings.value
+                if (autoDtcReadDue(_autoDtcRead.value, lastDtcReadMs, SystemClock.elapsedRealtime())) {
+                    readDtcs()
                 }
+                performHealthCheck()
+                if (activeSession !== session) break
+                val active = _activeFindings.value.values.filter { it.status == FindingStatus.ACTIVE }
+                if (current.background && !_appForegrounded.value) {
+                    maybeNotify(active.filter { previous[it.finding.id]?.status != FindingStatus.ACTIVE }
+                        .map { it.finding })
+                }
+                val worst = active.maxByOrNull { it.finding.severity.ordinal }?.finding
+                val message = when {
+                    worst == null -> "No active findings"
+                    active.size == 1 -> worst.title
+                    else -> "${active.size} findings · ${worst.title}"
+                }
+                app?.driveStatus?.update { it?.copy(message = message) }
+
+                // Interrupt only the wait. Keep in-flight ECU reads and the DTC clock intact.
+                current.awaitNextCheck(schedule)
             }
         }
     }
 
-    // Runs a diagnostics pass. Returns updatedLastDtcMs.
-    private suspend fun performHealthCheck(session: Session, lastDtcMs: Long): Long {
-        var updatedDtcMs = lastDtcMs
-        val now = System.currentTimeMillis()
-        if (now - lastDtcMs >= 5 * 60_000L) {
-            val result = withContext(Dispatchers.IO) {
-                try { session.readDtcs() } catch (_: Exception) { _dtcResult.value }
-            }
-            _dtcResult.value = result
-            if (_dtcScreenState.value is DtcScreenState.Idle ||
-                _dtcScreenState.value is DtcScreenState.Loaded
-            ) {
-                _dtcScreenState.value = DtcScreenState.Loaded(result)
-            }
-            updatedDtcMs = now
-        }
+    private suspend fun performHealthCheck() {
         val recentStates = vehicleStateHistory.toList()
         val summary = withContext(Dispatchers.Default) {
             val state = VehicleState.fromSampleStore(sampleStore)
@@ -332,7 +338,6 @@ class MainViewModel(
             DiagnosticsInterpreter.interpret(state, sampleStore, recentStates)
         }
         applyHealthCheckResult(summary)
-        return updatedDtcMs
     }
 
     @Synchronized
@@ -369,6 +374,17 @@ class MainViewModel(
         disconnect()
 
         val generation = sessionGeneration
+        // Start from the user's Connect action while the Activity is visible.
+        app?.let {
+            it.driveStatus.value = DriveStatus(info.name, !_appForegrounded.value, message = "Connecting…")
+            try {
+                ContextCompat.startForegroundService(it, Intent(it, DriveService::class.java))
+            } catch (_: IllegalStateException) {
+                it.driveStatus.value = null
+                _connectionState.value = ConnectionState.Error("Keep OBDvis open and try connecting again.")
+                return
+            }
+        }
         adapterAddress = info.address
         _clearHistory.value = codeHistoryStore?.load(info.address).orEmpty()
         _connectionState.value = ConnectionState.Connecting
@@ -396,6 +412,7 @@ class MainViewModel(
                     stream = socketStream
                     activeSession = session
                     markSessionStart(info.name)
+                    app?.driveStatus?.update { it?.copy(startedMs = sessionStartMs, message = "Monitoring…") }
                     engineWasRunning = false
                     _peakGForce.value = PeakGForce()
                     drivePeakGForce = null
@@ -427,11 +444,17 @@ class MainViewModel(
         if (generation != sessionGeneration) return
         stream = null
         activeSession = null
+        clearDriveStatus()
         bgHealthJob?.cancel()
         driveCheckpointJob?.cancel()
         closeRecording()
         capturePostDriveIfEligible()
         if (_connectionState.value !is ConnectionState.Error) _connectionState.value = ConnectionState.Disconnected
+    }
+
+    private fun clearDriveStatus() {
+        app?.driveStatus?.value = null
+        if (isDemoSession) notificationHelper?.cancelDemoNotification()
     }
 
     private fun closeRecording() {
@@ -562,12 +585,14 @@ class MainViewModel(
         sessionJob?.cancel()
         sessionJob = null
         activeSession = null
+        clearDriveStatus()
         stream?.close()
         stream = null
         closeRecording()
         capturePostDriveIfEligible()
         _recording.value = null
         sampleStore.clear()
+        lastDtcReadMs = null
         _dtcResult.value = DtcReadResult()
         _dtcScreenState.value = DtcScreenState.Idle
         // Reset all per-session health state after capture
@@ -584,7 +609,7 @@ class MainViewModel(
         _healthState.value = HealthState.Idle
         setActiveTab(ActiveTab.OVERVIEW)
         notifiedFindingIds.clear()
-        notificationHelper?.cancelStandingNotification()
+
         if (_connectionState.value !is ConnectionState.Disconnected) {
             _connectionState.value = ConnectionState.Disconnected
         }
@@ -728,6 +753,7 @@ class MainViewModel(
     }
 
     // Cached stored DTCs — shared between health analysis and DTC screen
+    private var lastDtcReadMs: Long? = null
     private val _dtcResult = MutableStateFlow(DtcReadResult())
 
     private val _dtcScreenState = MutableStateFlow<DtcScreenState>(DtcScreenState.Idle)
@@ -741,6 +767,7 @@ class MainViewModel(
             return
         }
         if (_dtcScreenState.value is DtcScreenState.Clearing || _dtcScreenState.value is DtcScreenState.Reading) return
+        lastDtcReadMs = SystemClock.elapsedRealtime()
         _dtcScreenState.value = DtcScreenState.Reading
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
@@ -778,6 +805,7 @@ class MainViewModel(
                 _dtcScreenState.value = DtcScreenState.Error("ECU did not acknowledge the clear command.")
                 return@launch
             }
+            lastDtcReadMs = SystemClock.elapsedRealtime()
             val result = withContext(Dispatchers.IO) {
                 try { session.readDtcs() } catch (_: Exception) { DtcReadResult() }
             }
@@ -793,7 +821,7 @@ class MainViewModel(
     fun toggleHealthAutoUpdate() {
         val nowEnabled = !_healthAutoUpdateEnabled.value
         _healthAutoUpdateEnabled.value = nowEnabled
-        if (nowEnabled && activeSession != null) startBackgroundChecks(skipSettle = true)
+        updateHealthSchedule()
     }
 
     private val _normalizeChart = MutableStateFlow(false)

@@ -12,8 +12,8 @@ android {
         applicationId = "com.obdvis.android"
         minSdk = 23
         targetSdk = 35
-        versionCode = 46
-        versionName = "0.1.45"
+        versionCode = 49
+        versionName = "0.1.48"
     }
 
     buildTypes {
