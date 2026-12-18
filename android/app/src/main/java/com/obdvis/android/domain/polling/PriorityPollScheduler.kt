@@ -13,6 +13,32 @@ class PriorityPollScheduler(private val nowMs: () -> Long = SystemClock::elapsed
 
     private val attempts = mutableMapOf<String, Attempt>()
 
+    private var liveWeights = emptyMap<String, Float>()
+    private val credits = mutableMapOf<String, Float>()
+
+    /** Smooth weighted round robin distributes requests by level, independent of response time. */
+    fun nextLivePid(candidates: List<PidDefinition>, weightFn: (String) -> Float): PidDefinition? {
+        val now = nowMs()
+        val eligible = candidates.filter { now >= (attempts[it.id]?.retryAtMs ?: 0L) }
+        val weights = candidates.associate { it.id to weightFn(it.id) }
+        // Reset on user edits. A temporary cooldown must not erase other PIDs' progress.
+        if (weights != liveWeights) {
+            liveWeights = weights
+            credits.clear()
+        }
+        var total = 0f
+        for (pid in eligible) {
+            val id = pid.id
+            val weight = weights.getValue(id)
+            credits[id] = (credits[id] ?: 0f) + weight
+            total += weight
+        }
+        val next = eligible.maxByOrNull { credits.getValue(it.id) } ?: return null
+        credits[next.id] = credits.getValue(next.id) - total
+        attempts.getOrPut(next.id) { Attempt(now) }.startedMs = now
+        return next
+    }
+
     fun nextPid(candidates: List<PidDefinition>, weightFn: (String) -> Float): PidDefinition? {
         val now = nowMs()
         val untried = candidates.asSequence().filter { it.id !in attempts }

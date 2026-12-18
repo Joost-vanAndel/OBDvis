@@ -36,7 +36,7 @@ fun LiveSensorSetPicker(
     modifier: Modifier = Modifier,
 ) {
     var dialog by rememberSaveable { mutableStateOf<SetDialog?>(null) }
-    SensorSetButton(sets.selected.name, sets.editedIds != null, modifier) { dialog = SetDialog.LIST }
+    SensorSetButton(sets.selected.name, sets.modified, modifier) { dialog = SetDialog.LIST }
 
     if (dialog == SetDialog.LIST) {
         SensorSetList(sets, onDismiss = { dialog = null }, onSelect = {
@@ -125,7 +125,7 @@ private fun SensorSetList(
                     Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(24.dp), tint = tint)
                     Text("Save as new set", color = tint)
                 }
-                if (sets.isSavedSet && sets.editedIds != null) {
+                if (sets.isSavedSet && sets.modified) {
                     TextButton(enabled = canSave, onClick = onSaveChanges) { Text("Save changes") }
                 }
             }

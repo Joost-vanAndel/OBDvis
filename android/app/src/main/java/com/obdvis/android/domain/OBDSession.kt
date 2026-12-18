@@ -23,14 +23,21 @@ import kotlinx.coroutines.sync.withLock
 /**
  * Manages an ELM327 OBD session on [stream].
  *
- * [enabledPids] and [weightFn] are called each polling cycle so tab switches
+ * [enabledPids] and [weightFn] are called each polling cycle so sensor set changes
  * take effect immediately without restarting the session.
  */
 class OBDSession(
     private val stream: BluetoothSocketStream,
     private val enabledPids: () -> List<PidDefinition>,
     private val weightFn: () -> (String) -> Float,
+    private val liveWeightFn: () -> ((String) -> Float)?,
 ) : Session {
+    constructor(
+        stream: BluetoothSocketStream,
+        enabledPids: () -> List<PidDefinition>,
+        weightFn: () -> (String) -> Float,
+    ) : this(stream, enabledPids, weightFn, { null })
+
     private val sender = ElmCommandSender(stream)
     private val parser = ObdResponseParser()
     // Serializes all ELM327 send/receive calls so the polling loop and one-shot
@@ -67,14 +74,14 @@ class OBDSession(
         var consecutiveFailures = 0
 
         while (currentCoroutineContext().isActive) {
-            // Re-evaluate each iteration so tab switches take effect immediately.
-            val pids = enabledPids().filter { it.id in supportedIds }
-            continuity.update(pids)
+            val selected = enabledPids()
+            continuity.update(selected)
+            val pids = selected.filter { it.id in supportedIds }
 
             // Interleave ATRV voltage reads every VOLTAGE_POLL_INTERVAL_MS.
             // Track the last *attempt* time so a failed read doesn't cause a retry spin.
             val voltageAge = System.currentTimeMillis() - lastVoltagePollMs
-            if (voltageAge > VOLTAGE_POLL_INTERVAL_MS) {
+            if (voltageAge > VOLTAGE_POLL_INTERVAL_MS && selected.any { it.id == "obd_voltage" }) {
                 lastVoltagePollMs = System.currentTimeMillis()
                 if (!currentCoroutineContext().isActive) break
                 val sample = try {
@@ -89,7 +96,8 @@ class OBDSession(
                     val voltage = parseAtrvVoltage(response)
                     voltage?.let {
                         SensorSample(pidId = "obd_voltage", elapsedSeconds = elapsed, value = it,
-                            timestampMs = System.currentTimeMillis(), latencyMs = latency)
+                            timestampMs = System.currentTimeMillis(), latencyMs = latency,
+                            startsSegment = continuity.onReading("obd_voltage"))
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -104,7 +112,9 @@ class OBDSession(
                 continue
             }
 
-            val pid = scheduler.nextPid(pids, weightFn())
+            val liveWeights = liveWeightFn()
+            val pid = if (liveWeights == null) scheduler.nextPid(pids, weightFn())
+                else scheduler.nextLivePid(pids, liveWeights)
             if (pid == null) { delay(200); continue }
             val sample = try {
                 val readStart = System.currentTimeMillis()
@@ -140,7 +150,7 @@ class OBDSession(
     }
 
     companion object {
-        private const val VOLTAGE_POLL_INTERVAL_MS = 5_000L
+        internal const val VOLTAGE_POLL_INTERVAL_MS = 5_000L
         // After this many consecutive send failures the socket is closed and the session
         // ends with an error. Closing the socket is the only reliable way to unblock a
         // stuck BluetoothSocket.getInputStream().read() on Android — Thread.interrupt()

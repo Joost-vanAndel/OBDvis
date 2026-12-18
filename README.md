@@ -38,6 +38,18 @@ Captured in demo mode with simulated sensor readings and fault codes. Select a s
 - Live OBD-II gauges and charts with selectable PIDs and normalization. Pan or pinch
   to inspect the whole drive. Tap the corner reset icon to follow the latest 90 seconds. CSV
   export includes every recorded reading, including during long drives.
+- The set chosen in **Live → Sensors** controls polling on all tabs, in focus
+  modes and in the background. Unselected gauges have no live readings and some
+  health checks may lack data. Choose **Health → Use Auto diagnostics** to switch
+  to the built-in set of diagnostic sensors and priorities. It stays selected
+  until you change it in Live.
+- Enable **Settings → Live chart → PID priorities (advanced)** to choose a level from
+  1 to 5 for each selected PID in **Live → Sensors**. Level 3 is the default. A PID
+  at level 5 gets five requests for every three at level 3 while both are available. Save the sensor set to reuse
+  these choices. Higher priorities give a PID more turns and can reduce the rate
+  for other sensors. Check the displayed Hz to see the effect. Turning the option
+  off restores automatic polling and preserves saved priorities. When selected,
+  OBD port voltage stays on its own schedule.
 - Open **View recorded sensors** from a drive summary to explore the full recording.
   All recorded sensors start selected. Choose a built-in or saved Live sensor set
   to show its recorded sensors, or use **Sensors** to customize the selection.

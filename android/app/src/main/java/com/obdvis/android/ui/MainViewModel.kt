@@ -19,6 +19,7 @@ import com.github.mikephil.charting.data.Entry
 import com.obdvis.android.data.bluetooth.BluetoothSocketStream
 import com.obdvis.android.domain.DemoSession
 import com.obdvis.android.ui.components.SensorEntry
+import com.obdvis.android.domain.LivePriority
 import com.obdvis.android.domain.LiveSensorSets
 import com.obdvis.android.domain.OBDSession
 import com.obdvis.android.domain.PidRegistry
@@ -61,6 +62,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -100,8 +102,6 @@ private const val MAX_VEHICLE_STATE_HISTORY = 300
 private const val CONTINUOUS_HEALTH_CHECK_INTERVAL_MS = 1_000L
 private const val PAUSED_HEALTH_CHECK_INTERVAL_MS = 30_000L
 private const val DRIVE_CHECKPOINT_INTERVAL_MS = 15_000L
-private val FUEL_TRIM_PIDS = listOf("stft", "ltft", "stft2", "ltft2")
-    .mapNotNull { PidRegistry.byId[it] }
 
 class MainViewModel(
     private val appSettings: AppSettings? = null,
@@ -137,6 +137,14 @@ class MainViewModel(
         require(seconds > 0)
         _liveSeconds.value = seconds
         appSettings?.liveSeconds = seconds
+    }
+
+    private val _livePrioritiesEnabled = MutableStateFlow(appSettings?.livePrioritiesEnabled ?: false)
+    val livePrioritiesEnabled = _livePrioritiesEnabled.asStateFlow()
+
+    fun updateLivePrioritiesEnabled(enabled: Boolean) {
+        appSettings?.livePrioritiesEnabled = enabled
+        _livePrioritiesEnabled.value = enabled
     }
 
     private val _liveSensorSets = MutableStateFlow(appSettings?.liveSensorSets ?: LiveSensorSets())
@@ -223,18 +231,10 @@ class MainViewModel(
         updateHealthSchedule()
     }
 
-    private fun pidsForActiveTab(): List<PidDefinition> = when {
-        _fuelTrimFocused.value && _appForegrounded.value -> FUEL_TRIM_PIDS
-        _activeTab.value == ActiveTab.LIVE && _appForegrounded.value -> _liveSensorSets.value.enabledPids.toList()
-        else -> PidRegistry.health
-    }
+    internal fun selectedPids() = _liveSensorSets.value.enabledPids.toList()
 
-    private fun currentWeightFn(): (String) -> Float = when {
-        _appForegrounded.value && _activeTab.value == ActiveTab.OVERVIEW ->
-            PidPriorityGroups::overviewWeightOf
-        else ->
-            PidPriorityGroups::diagnosticWeightOf
-    }
+    internal fun liveWeightFn(): ((String) -> Float)? =
+        if (_livePrioritiesEnabled.value) _liveSensorSets.value::weightOf else null
 
     private val _latestValues = MutableStateFlow<Map<String, Float>>(emptyMap())
     val latestValues: StateFlow<Map<String, Float>> = _latestValues.asStateFlow()
@@ -256,6 +256,8 @@ class MainViewModel(
             emit(sampleStore.readRates())
             delay(1_000)
         }
+    }.combine(liveSensorSets) { rates, sets ->
+        rates.filterKeys { it in sets.enabledIds }
     }
 
     private var sessionJob: Job? = null
@@ -406,7 +408,7 @@ class MainViewModel(
                 }
 
                 val socketStream = BluetoothSocketStream(btSocket)
-                val session = OBDSession(socketStream, ::pidsForActiveTab, ::currentWeightFn)
+                val session = OBDSession(socketStream, ::selectedPids, { PidPriorityGroups::diagnosticWeightOf }, ::liveWeightFn)
                 synchronized(this@MainViewModel) {
                     if (generation != sessionGeneration) return@launch
                     stream = socketStream
@@ -465,7 +467,9 @@ class MainViewModel(
     @Synchronized
     private fun onSample(session: Session, sample: SensorSample) {
         if (activeSession !== session) return
-        if (_latestValues.value.isEmpty()) {
+        // A request already in flight can finish after the selection changes.
+        if (sample.pidId !in _liveSensorSets.value.enabledIds) return
+        if (recordingOriginNs == null) {
             recordingOriginNs = System.nanoTime() - (sample.elapsedSeconds * 1_000_000_000.0).toLong()
             adapterAddress?.let { appSettings?.lastAdapterAddress = it }
         }
@@ -487,8 +491,8 @@ class MainViewModel(
             } else if (rpm < ENGINE_OFF_RPM && engineWasRunning && engineOffJob == null) {
                 // Only arm the timer when the vehicle is also stopped — on a hybrid the ICE
                 // shuts off while cruising in EV mode, which should not trigger end-of-drive.
-                val currentSpeed = _latestValues.value["speed"] ?: 0f
-                if (currentSpeed < VEHICLE_STOPPED_KPH) {
+                val currentSpeed = _latestValues.value["speed"]
+                if (currentSpeed != null && currentSpeed < VEHICLE_STOPPED_KPH) {
                     engineOffJob = viewModelScope.launch {
                         delay(ENGINE_OFF_DELAY_MS)
                         _driveEndDetected.value = true
@@ -551,7 +555,11 @@ class MainViewModel(
         sessionJob = viewModelScope.launch(Dispatchers.IO) {
             try {
                 historyLoadJob?.join()
-                val session = DemoSession(simulatedDtcs = listOf("P0300", "P0420"), ::pidsForActiveTab)
+                val session = DemoSession(
+                    simulatedDtcs = listOf("P0300", "P0420"),
+                    liveWeightFn = ::liveWeightFn,
+                    enabledPids = ::selectedPids,
+                )
                 synchronized(this@MainViewModel) {
                     if (generation != sessionGeneration) return@launch
                     activeSession = session
@@ -833,15 +841,28 @@ class MainViewModel(
         setPidsEnabled(listOf(pid), pid !in _liveSensorSets.value.enabledPids)
     }
 
+    fun setLivePriority(id: String, priority: LivePriority) =
+        applySensorSets(_liveSensorSets.value.withPriority(id, priority))
+
     fun selectSensorSet(id: String) = applySensorSets(_liveSensorSets.value.select(id))
     fun saveSensorSetAs(name: String) = applySensorSets(_liveSensorSets.value.saveAs(name))
     fun renameSensorSet(name: String) = applySensorSets(_liveSensorSets.value.rename(name))
     fun deleteSelectedSensorSet() = applySensorSets(_liveSensorSets.value.deleteSelected())
     fun saveSensorSetChanges() = applySensorSets(_liveSensorSets.value.saveChanges())
 
+    @Synchronized
     private fun applySensorSets(sets: LiveSensorSets) {
         if (sets == _liveSensorSets.value) return
+        val removed = _liveSensorSets.value.enabledIds - sets.enabledIds
         _liveSensorSets.value = sets
+        if (removed.isNotEmpty()) {
+            _latestValues.update { it - removed }
+            if ("rpm" in removed || "speed" in removed) {
+                engineOffJob?.cancel()
+                engineOffJob = null
+                _driveEndDetected.value = false
+            }
+        }
         appSettings?.liveSensorSets = sets
     }
 

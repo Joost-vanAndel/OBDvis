@@ -26,6 +26,8 @@ import com.obdvis.android.domain.model.ConnectionState
 import com.obdvis.android.ui.components.SessionHeader
 import com.obdvis.android.ui.components.DashboardTabs
 import com.obdvis.android.ui.components.LiveLineChart
+import com.obdvis.android.domain.LiveSensorSets
+import com.obdvis.android.ui.components.LivePriorityPicker
 import com.obdvis.android.ui.components.LiveSensorSetPicker
 import com.obdvis.android.ui.components.SensorSidebar
 import com.obdvis.android.ui.dtc.DtcScreen
@@ -38,6 +40,7 @@ import com.obdvis.android.ui.theme.*
 @Composable
 fun DashboardScreen(viewModel: MainViewModel) {
     val connectionState by viewModel.connectionState.collectAsState()
+    val sets by viewModel.liveSensorSets.collectAsState()
     val latestValues by viewModel.latestValues.collectAsState()
     val markers by viewModel.markers.collectAsState()
     val recording by viewModel.recording.collectAsState()
@@ -165,13 +168,15 @@ fun DashboardScreen(viewModel: MainViewModel) {
                         pastFindings = viewModel.pastFindings.collectAsState().value,
                         autoUpdateEnabled = healthAutoUpdateEnabled,
                         onToggleAutoUpdate = viewModel::toggleHealthAutoUpdate,
+                        sensorSets = sets,
+                        onUseHealthPreset = { viewModel.selectSensorSet(LiveSensorSets.HEALTH_ID) },
                         onOpenFocusModes = { showFocusModes = true },
                         onOpenDtcs = { selectTab(ActiveTab.DTC) },
                         modifier = Modifier.fillMaxWidth().weight(1f),
                     )
                 }
             } else {
-                val sets by viewModel.liveSensorSets.collectAsState()
+                val prioritiesEnabled by viewModel.livePrioritiesEnabled.collectAsState()
                 SensorSidebar(
                     pids = PidRegistry.all,
                     enabledPids = sets.enabledPids,
@@ -182,6 +187,9 @@ fun DashboardScreen(viewModel: MainViewModel) {
                     normalizeChart = normalizeChart,
                     onToggleNormalize = viewModel::toggleNormalizeChart,
                     modifier = Modifier.fillMaxWidth().weight(1f),
+                    priorityPicker = if (prioritiesEnabled) { pid ->
+                        LivePriorityPicker(pid, sets.priorityOf(pid.id)) { viewModel.setLivePriority(pid.id, it) }
+                    } else null,
                     setPicker = { modifier ->
                         LiveSensorSetPicker(sets, viewModel::selectSensorSet, viewModel::saveSensorSetAs,
                             viewModel::renameSensorSet, viewModel::deleteSelectedSensorSet, viewModel::saveSensorSetChanges, modifier)

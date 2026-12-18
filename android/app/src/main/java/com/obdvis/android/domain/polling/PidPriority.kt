@@ -1,10 +1,8 @@
 package com.obdvis.android.domain.polling
 
 /**
- * Tab-specific polling weight functions and per-signal freshness limits.
- *
- * The scheduler score = age_ms × weightFn(pidId). Call overviewWeightOf on the Overview
- * tab and diagnosticWeightOf everywhere else (Health tab, background checks, Live tab).
+ * Automatic polling uses diagnosticWeightOf across all tabs. The diagnostics preset
+ * uses the same weights as initial levels when manual priorities are enabled.
  */
 object PidPriorityGroups {
 
