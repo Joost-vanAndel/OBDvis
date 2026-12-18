@@ -3,6 +3,8 @@ package com.obdvis.android.domain
 import com.obdvis.android.domain.health.DtcReadResult
 import com.obdvis.android.domain.model.PidDefinition
 import com.obdvis.android.domain.model.SensorSample
+import com.obdvis.android.domain.polling.PidPriorityGroups
+import com.obdvis.android.domain.polling.PriorityPollScheduler
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -27,8 +29,14 @@ import kotlin.random.Random
 class DemoSession(
     /** Optional simulated DTCs — useful for exercising the health/diagnostic UI. */
     private val simulatedDtcs: List<String> = emptyList(),
+    private val liveWeightFn: () -> ((String) -> Float)?,
     private val enabledPids: () -> List<PidDefinition>,
 ) : Session {
+    constructor(
+        simulatedDtcs: List<String> = emptyList(),
+        enabledPids: () -> List<PidDefinition>,
+    ) : this(simulatedDtcs, { null }, enabledPids)
+
     private val random = Random(seed = 42)
     // Mutable so clearDtcs() takes effect immediately
     private val currentDtcs = simulatedDtcs.toMutableList()
@@ -50,6 +58,8 @@ class DemoSession(
 
     override fun readings(): Flow<SensorSample> = flow {
         val continuity = PollingContinuity()
+        val scheduler = PriorityPollScheduler { (System.nanoTime() - startNs) / 1_000_000L }
+        var lastVoltageMs = -OBDSession.VOLTAGE_POLL_INTERVAL_MS
         while (currentCoroutineContext().isActive) {
             val pids = enabledPids()
             continuity.update(pids)
@@ -59,19 +69,34 @@ class DemoSession(
                 continue
             }
 
-            val elapsed = (System.nanoTime() - startNs) / 1_000_000_000f
+            val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+            val weights = liveWeightFn()
+            val voltage = pids.firstOrNull { it.hex == null }
+            val ecuPids = pids.filter { it.hex != null }
+            val pid = when {
+                voltage != null && elapsedMs - lastVoltageMs >= OBDSession.VOLTAGE_POLL_INTERVAL_MS -> {
+                    lastVoltageMs = elapsedMs
+                    voltage
+                }
+                weights != null -> scheduler.nextLivePid(ecuPids, weights)
+                else -> scheduler.nextPid(ecuPids, PidPriorityGroups::diagnosticWeightOf)
+            }
+            if (pid == null) {
+                delay(200)
+                continue
+            }
+            val elapsed = elapsedMs / 1000f
             val values = simulate(elapsed, currentSpeedKmh, currentRpm)
             currentSpeedKmh = values["speed"] ?: currentSpeedKmh
             currentRpm      = values["rpm"]   ?: currentRpm
 
-            for (pid in pids) {
-                if (!currentCoroutineContext().isActive) break
-                val value = values[pid.id] ?: continue
-                val now = System.currentTimeMillis()
+            val value = values[pid.id]
+            if (pid.hex != null) scheduler.recordResponse(pid.id, value != null)
+            if (value != null) {
                 emit(SensorSample(pidId = pid.id, elapsedSeconds = elapsed, value = value,
-                    timestampMs = now, latencyMs = 80, startsSegment = continuity.onReading(pid.id)))
-                delay(80)  // ~10 Hz per PID, mirroring real ELM polling
+                    timestampMs = System.currentTimeMillis(), latencyMs = 80, startsSegment = continuity.onReading(pid.id)))
             }
+            delay(80)  // Simulated adapter latency per request
         }
     }
 

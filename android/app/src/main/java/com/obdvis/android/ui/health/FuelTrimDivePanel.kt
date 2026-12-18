@@ -76,7 +76,7 @@ fun FuelTrimDivePanel(
         Text("STFT & LTFT · 60-second window", style = MaterialTheme.typography.bodySmall, color = SubText)
 
         FuelTrimChart(
-            chartData = chartData,
+            chartData = chartData.filterKeys { it in latestValues },
             modifier = Modifier
                 .fillMaxWidth()
                 .height(200.dp),

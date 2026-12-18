@@ -1,6 +1,7 @@
 package com.obdvis.android
 
 import android.content.Context
+import com.obdvis.android.domain.LivePriority
 import com.obdvis.android.domain.LiveSensorSet
 import com.obdvis.android.domain.LiveSensorSets
 import com.obdvis.android.domain.PidRegistry
@@ -21,6 +22,10 @@ class AppSettings(context: Context) {
         get() = prefs.getString("last_adapter_address", null)
         set(value) { prefs.edit().putString("last_adapter_address", value).apply() }
 
+    var livePrioritiesEnabled: Boolean
+        get() = prefs.getBoolean("live_priorities", false)
+        set(value) { prefs.edit().putBoolean("live_priorities", value).apply() }
+
     var liveSensorSets: LiveSensorSets
         get() {
             val stored = prefs.getString("live_sensor_sets", null) ?: return LiveSensorSets()
@@ -29,11 +34,15 @@ class AppSettings(context: Context) {
                 val sets = data.getJSONArray("saved")
                 val saved = List(sets.length()) { index ->
                     val set = sets.getJSONObject(index)
-                    LiveSensorSet(set.getString("id"), set.getString("name"), set.getJSONArray("pids").pidIds())
+                    LiveSensorSet(
+                        set.getString("id"), set.getString("name"), set.getJSONArray("pids").pidIds(),
+                        set.optJSONObject("priorities")?.priorities().orEmpty(),
+                    )
                 }
                 val selection = LiveSensorSets(saved).select(data.getString("selected"))
                 val edited = data.optJSONArray("edited")
-                if (edited == null) selection else selection.edit(edited.pidIds())
+                val draft = if (edited == null) selection else selection.edit(edited.pidIds())
+                draft.copy(editedPriorities = data.optJSONObject("editedPriorities")?.priorities()).forStartup()
             } catch (_: JSONException) {
                 LiveSensorSets()
             }
@@ -41,12 +50,24 @@ class AppSettings(context: Context) {
         set(value) {
             val saved = JSONArray()
             for (set in value.saved) {
-                saved.put(JSONObject().put("id", set.id).put("name", set.name).put("pids", JSONArray(set.pidIds)))
+                saved.put(JSONObject().put("id", set.id).put("name", set.name).put("pids", JSONArray(set.pidIds))
+                    .put("priorities", JSONObject(set.priorities.mapValues { it.value.name })))
             }
             val data = JSONObject().put("saved", saved).put("selected", value.selected.id)
             value.editedIds?.let { data.put("edited", JSONArray(it)) }
+            value.editedPriorities?.let { priorities ->
+                data.put("editedPriorities", JSONObject(priorities.mapValues { it.value.name }))
+            }
             prefs.edit().putString("live_sensor_sets", data.toString()).apply()
         }
+
+    private fun JSONObject.priorities(): Map<String, LivePriority> = buildMap {
+        for (id in keys()) {
+            if (PidRegistry.byId[id]?.hex == null) continue
+            val priority = LivePriority.entries.find { it.name == optString(id) } ?: continue
+            if (priority != LivePriority.NORMAL) put(id, priority)
+        }
+    }
 
     private fun JSONArray.pidIds(): Set<String> = buildSet {
         for (index in 0 until length()) {

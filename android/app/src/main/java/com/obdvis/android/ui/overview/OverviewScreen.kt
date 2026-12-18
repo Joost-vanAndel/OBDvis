@@ -58,7 +58,7 @@ fun OverviewScreen(
     val oil = latestValues["oil_temp"]
     val battery = latestValues["obd_voltage"] ?: latestValues["ecu_voltage"]
     val throttle = latestValues["throttle"]
-    val speedEntries = chartData["speed"] ?: emptyList()
+    val speedEntries = if (speed == null) emptyList() else chartData["speed"].orEmpty()
     val summary = healthState.summaryOrNull()
     val largeText = LocalDensity.current.fontScale > 1.3f
 

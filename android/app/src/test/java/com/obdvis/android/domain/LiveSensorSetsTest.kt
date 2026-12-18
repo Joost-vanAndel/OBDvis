@@ -1,9 +1,115 @@
 package com.obdvis.android.domain
 
+import com.obdvis.android.domain.polling.PriorityPollScheduler
 import org.junit.Assert.*
 import org.junit.Test
 
 class LiveSensorSetsTest {
+    @Test fun startupKeepsDefaultAndNonEmptyDrafts() {
+        val fresh = LiveSensorSets().forStartup()
+        assertTrue(fresh.enabledPids.isNotEmpty())
+        assertEquals(PidRegistry.live.toSet(), fresh.enabledPids)
+        val draft = fresh.select("engine").edit(setOf("rpm")).withPriority("rpm", LivePriority.HIGH)
+        assertSame(draft, draft.forStartup())
+    }
+
+    @Test fun startupRecoversEmptyDraftWithoutLosingPrioritiesOrSavedSets() {
+        val saved = LiveSensorSets().select("engine").saveAs("Morning")
+            .withPriority("speed", LivePriority.HIGH)
+        val empty = saved.edit(emptySet())
+        assertTrue(empty.enabledPids.isEmpty())
+        assertEquals(saved, empty.forStartup())
+        assertTrue(LiveSensorSets().select(LiveSensorSets.HEALTH_ID)
+            .edit(emptySet()).forStartup().usingHealthPreset)
+    }
+
+    @Test fun startupFallsBackToDefaultWhenSavedSetHasNoKnownPids() {
+        val saved = listOf(LiveSensorSet("old", "Old sensors", emptySet()))
+        val restored = LiveSensorSets(saved, "old").forStartup()
+        assertEquals(LiveSensorSets.DEFAULT_ID, restored.selected.id)
+        assertEquals(saved, restored.saved)
+        assertEquals(PidRegistry.live.toSet(), restored.enabledPids)
+    }
+
+    @Test fun priorityOnlyEditsSaveResetAndStayLocalToTheSet() {
+        val engine = LiveSensorSets().select("engine")
+        val saved = engine.withPriority("coolant", LivePriority.HIGH).saveAs("City")
+        assertFalse(saved.modified)
+        assertEquals(LivePriority.NORMAL, saved.select("engine").priorityOf("coolant"))
+        val draft = saved.withPriority("coolant", LivePriority.NORMAL)
+        assertTrue(draft.modified)
+        assertEquals(emptyMap<String, LivePriority>(), draft.editedPriorities)
+        assertEquals(saved, draft.withPriority("coolant", LivePriority.HIGH))
+        assertEquals(saved, draft.select(saved.selected.id))
+        val updated = draft.saveChanges().select("engine").select(saved.selected.id)
+        assertFalse(updated.modified)
+        assertEquals(LivePriority.NORMAL, updated.priorityOf("coolant"))
+    }
+
+    @Test fun onlySelectedEcuPidsCanHaveSavedPriorities() {
+        val selection = LiveSensorSets().edit(setOf("rpm", "speed", "obd_voltage"))
+        assertEquals(selection, selection.withPriority("obd_voltage", LivePriority.HIGH))
+        assertEquals(selection, selection.withPriority("load", LivePriority.HIGH))
+        val draft = selection.withPriority("rpm", LivePriority.LOW)
+        val saved = draft.edit(setOf("speed")).saveAs("Speed")
+        assertTrue(saved.priorities.isEmpty())
+    }
+
+    @Test fun higherPriorityGetsMoreReadsWithTwoOrMorePidsInEitherOrder() {
+        for (ids in listOf(listOf("speed", "rpm"), listOf("speed", "rpm", "load"))) {
+            val selection = LiveSensorSets().edit(ids.toSet()).withPriority("speed", LivePriority.HIGH)
+                .withPriority("load", LivePriority.LOW)
+            val pids = selection.enabledPids.toList()
+            for (order in listOf(pids, pids.reversed())) {
+                var now = 0L
+                val scheduler = PriorityPollScheduler { now }
+                val counts = List(300) {
+                    val pid = scheduler.nextLivePid(order, selection::weightOf)!!
+                    now += 80L
+                    scheduler.recordResponse(pid.id, true)
+                    pid.id
+                }.groupingBy { it }.eachCount()
+                assertEquals(ids.toSet(), counts.keys)
+                assertTrue(counts.getValue("speed") > counts.getValue("rpm"))
+                if ("load" in ids) assertTrue(counts.getValue("rpm") > counts.getValue("load"))
+            }
+        }
+    }
+
+    @Test fun fiveLevelsShareFifteenRequestsInProportionToTheirLevels() {
+        val ids = listOf("rpm", "speed", "coolant", "load", "throttle")
+        assertEquals((1..5).toList(), LivePriority.entries.map { it.level })
+        var selection = LiveSensorSets().edit(ids.toSet())
+        ids.zip(LivePriority.entries).forEach { (id, priority) ->
+            selection = selection.withPriority(id, priority)
+        }
+        val saved = selection.saveAs("Five levels")
+        val scheduler = PriorityPollScheduler { 0L }
+        repeat(10) {
+            val counts = List(15) {
+                scheduler.nextLivePid(saved.enabledPids.toList(), saved::weightOf)!!.id
+            }.groupingBy { it }.eachCount()
+            assertEquals((1..5).toList(), ids.map { counts[it] })
+        }
+    }
+
+    @Test fun liveRatioFollowsPriorityChangesAndSkipsUnavailablePids() {
+        var now = 0L
+        val scheduler = PriorityPollScheduler { now }
+        var selection = LiveSensorSets().edit(setOf("rpm", "speed")).withPriority("rpm", LivePriority.HIGH)
+        fun next() = scheduler.nextLivePid(selection.enabledPids.toList(), selection::weightOf)!!.id
+        assertEquals(5, List(8) { next() }.count { it == "rpm" })
+        selection = selection.withPriority("speed", LivePriority.LOW)
+        assertEquals(5, List(6) { next() }.count { it == "rpm" })
+        scheduler.recordResponse("rpm", false)
+        repeat(10) { assertEquals("speed", next()) }
+        now += 2_000L
+        assertEquals("rpm", next())
+        scheduler.recordResponse("rpm", true)
+        selection = selection.withPriority("rpm", LivePriority.LOW)
+        assertEquals(5, List(10) { next() }.count { it == "rpm" })
+    }
+
     @Test fun historyProjectsSavedSetsOntoRecordedSensorsWithoutChangingLive() {
         val live = LiveSensorSets().edit(setOf("rpm", "speed")).saveAs("City").edit(setOf("load"))
         val ids = setOf("speed", "monitor_readiness")

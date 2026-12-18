@@ -25,6 +25,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.obdvis.android.domain.LivePriority
 import com.obdvis.android.domain.model.PidCategory
 import com.obdvis.android.domain.model.PidDefinition
 import com.obdvis.android.ui.theme.*
@@ -40,6 +41,7 @@ fun SensorSidebar(
     normalizeChart: Boolean,
     onToggleNormalize: () -> Unit,
     modifier: Modifier = Modifier,
+    priorityPicker: (@Composable (PidDefinition) -> Unit)? = null,
     setPicker: @Composable (Modifier) -> Unit,
     chart: @Composable (Modifier) -> Unit,
 ) {
@@ -62,8 +64,8 @@ fun SensorSidebar(
             else -> Modifier.fillMaxSize().padding(bottom = panelHeight)
         }
         Box(plot.clipToBounds()) { chart(Modifier.fillMaxSize()) }
-        val count = if (rates == null) enabledPids.size.toString()
-            else "${enabledPids.count { (rates[it.id] ?: 0f) > 0f }}/${enabledPids.size}"
+        val count = enabledPids.size
+        val responding = rates?.let { hz -> enabledPids.count { (hz[it.id] ?: 0f) > 0f } }
         Column(panel.background(Surface).padding(horizontal = AppSpace.sm)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(AppSpace.xs)) {
                 setPicker(Modifier.weight(1f))
@@ -71,7 +73,7 @@ fun SensorSidebar(
                     Column {
                         Text(if (selecting) "Done" else if (side) "PIDs $count" else "Sensors ($count)")
                         Text(
-                            if (rates == null) "Last in view" else "%.1f Hz total".format(rates.values.sum()),
+                            if (rates == null) "Last in view" else "$responding active · %.1f Hz".format(rates.values.sum()),
                             style = MaterialTheme.typography.labelSmall, color = SubText,
                         )
                     }
@@ -81,10 +83,17 @@ fun SensorSidebar(
                     label = { Text("%") }, modifier = Modifier.semantics { contentDescription = "Normalize chart to percent" })
             }
             if (selecting) {
-                SensorPicker(pids, enabledPids, latestValues, rates, onToggle, onSetEnabled)
+                SensorPicker(pids, enabledPids, latestValues, rates, onToggle, onSetEnabled, priorityPicker)
             } else {
                 val plotted = remember(pids, enabledPids, latestValues.keys, rates == null) {
                     pids.filter { it in enabledPids && (rates == null || it.id in latestValues) }
+                }
+                if (plotted.isEmpty() && rates != null) {
+                    Text(
+                        if (count == 0) "No PIDs selected. Tap ${if (side) "PIDs" else "Sensors"} to choose."
+                        else "$count selected · Waiting for readings…",
+                        style = MaterialTheme.typography.bodySmall, color = SubText,
+                    )
                 }
                 LazyColumn {
                     items(plotted, key = { it.id }) { pid ->
@@ -104,6 +113,7 @@ private fun SensorPicker(
     rates: Map<String, Float>?,
     onToggle: (PidDefinition) -> Unit,
     onSetEnabled: (List<PidDefinition>, Boolean) -> Unit,
+    priorityPicker: (@Composable (PidDefinition) -> Unit)?,
 ) {
     var query by rememberSaveable { mutableStateOf("") }
     var selectedOnly by rememberSaveable { mutableStateOf(false) }
@@ -152,15 +162,31 @@ private fun SensorPicker(
             }
             items(members, key = { it.id }) { pid ->
                 val enabled = pid in enabledPids
-                Row(Modifier.fillMaxWidth().background(SurfaceVar, MaterialTheme.shapes.small)
-                    .toggleable(enabled, role = Role.Checkbox, onValueChange = { onToggle(pid) })
-                    .padding(horizontal = AppSpace.xs), verticalAlignment = Alignment.CenterVertically) {
-                    SensorReading(pid, latestValues[pid.id], rates?.let { it[pid.id] ?: 0f }, Modifier.weight(1f), showPid = true)
-                    Checkbox(enabled, onCheckedChange = null, modifier = Modifier.padding(start = AppSpace.xs))
+                Column(Modifier.fillMaxWidth().background(SurfaceVar, MaterialTheme.shapes.small)) {
+                    Row(Modifier.fillMaxWidth()
+                        .toggleable(enabled, role = Role.Checkbox, onValueChange = { onToggle(pid) })
+                        .padding(horizontal = AppSpace.xs), verticalAlignment = Alignment.CenterVertically) {
+                        SensorReading(pid, latestValues[pid.id], rates?.let { it[pid.id] ?: 0f }, Modifier.weight(1f), showPid = true)
+                        Checkbox(enabled, onCheckedChange = null, modifier = Modifier.padding(start = AppSpace.xs))
+                    }
+                    if (enabled && pid.hex != null) priorityPicker?.invoke(pid)
                 }
             }
         }
         if (matches.isEmpty()) item { Text("No matching sensors", color = SubText) }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun LivePriorityPicker(pid: PidDefinition, selected: LivePriority, onSelect: (LivePriority) -> Unit) {
+    FlowRow(Modifier.padding(horizontal = AppSpace.xs), horizontalArrangement = Arrangement.spacedBy(AppSpace.xs)) {
+        Text("Priority", Modifier.align(Alignment.CenterVertically), style = MaterialTheme.typography.labelMedium, color = SubText)
+        for (priority in LivePriority.entries) {
+            val label = priority.level.toString()
+            FilterChip(selected == priority, { onSelect(priority) }, { Text(label) },
+                modifier = Modifier.semantics { contentDescription = "${pid.name} priority $label" })
+        }
     }
 }
 

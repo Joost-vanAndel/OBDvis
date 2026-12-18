@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -93,6 +95,7 @@ fun SettingsScreen(viewModel: MainViewModel, onBack: () -> Unit) {
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    LivePrioritySetting(viewModel)
                 }
                 SettingsSection(title = "Background health checks") {
                     Text(
@@ -234,6 +237,45 @@ fun SettingsScreen(viewModel: MainViewModel, onBack: () -> Unit) {
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun LivePrioritySetting(viewModel: MainViewModel) {
+    val enabled by viewModel.livePrioritiesEnabled.collectAsState()
+    var showInfo by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text("PID priorities (advanced)", Modifier.weight(1f))
+        IconButton(onClick = { showInfo = true }) {
+            Icon(Icons.Outlined.Info, contentDescription = "How PID priorities affect readings", tint = SubText)
+        }
+        Switch(checked = enabled, onCheckedChange = viewModel::updateLivePrioritiesEnabled,
+            modifier = Modifier.semantics { contentDescription = "PID priorities" })
+    }
+    if (showInfo) {
+        AlertDialog(
+            onDismissRequest = { showInfo = false },
+            title = { Text("PID priorities") },
+            text = {
+                Text(
+                    "In Live → Sensors, choose a level from 1 to 5 for each PID. Level 3 is the default. " +
+                        "Your selection applies across all tabs and in the background. Save the sensor set to keep your choices.\n\n" +
+                        "Each level sets how often a PID is requested compared with level 1.\n\n" +
+                        "1     1×     Lowest\n" +
+                        "2     2×\n" +
+                        "3     3×     Normal\n" +
+                        "4     4×\n" +
+                        "5     5×     Highest\n\n" +
+                        "For example, with only RPM at 5 and speed at 3, RPM gets 5 of every 8 requests " +
+                        "and speed gets 3. That’s about 1.67× as often. Equal levels share requests evenly.\n\n" +
+                        "Raising one PID’s priority leaves fewer readings for others. Adapter speed and " +
+                        "missed responses affect the actual Hz shown in Live. OBD port voltage has its own schedule.\n\n" +
+                        "Switching this off restores automatic polling and keeps your saved priorities.",
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                )
+            },
+            confirmButton = { TextButton(onClick = { showInfo = false }) { Text("OK") } },
+        )
     }
 }
 

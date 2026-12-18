@@ -35,6 +35,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import com.obdvis.android.domain.LiveSensorSets
 import com.obdvis.android.domain.health.*
 import com.obdvis.android.ui.theme.*
 
@@ -54,6 +55,8 @@ fun VehicleHealthScreen(
     onOpenDtcs: () -> Unit = {},
     modifier: Modifier = Modifier,
     pastFindings: List<FindingRecord> = emptyList(),
+    sensorSets: LiveSensorSets? = null,
+    onUseHealthPreset: () -> Unit = {},
 ) {
     val summary = healthState.summaryOrNull()
     val activeIssues = activeFindings.values.count {
@@ -69,6 +72,9 @@ fun VehicleHealthScreen(
     ) {
         AutoUpdateBar(enabled = autoUpdateEnabled, onToggle = onToggleAutoUpdate)
 
+        if (sensorSets != null && !sensorSets.usingHealthPreset) {
+            HealthPresetPrompt(sensorSets, onUseHealthPreset)
+        }
         OutlinedButton(onClick = onOpenFocusModes) { Text("Focus modes") }
 
         when {
@@ -94,6 +100,31 @@ fun VehicleHealthScreen(
 // ── Header ─────────────────────────────────────────────────────────────────────
 
 @Composable
+private fun HealthPresetPrompt(sets: LiveSensorSets, onSwitch: () -> Unit) {
+    var confirm by rememberSaveable { mutableStateOf(false) }
+    Column(verticalArrangement = Arrangement.spacedBy(AppSpace.xs)) {
+        val name = sets.selected.name + if (sets.modified) " (modified)" else ""
+        Text("Sensor set: $name", style = MaterialTheme.typography.labelLarge)
+        Text(
+            "Health checks depend on the selected sensors. Auto diagnostics prioritizes those readings across all tabs and in the background.",
+            style = MaterialTheme.typography.bodySmall, color = SubText,
+        )
+        Button(onClick = { if (sets.modified) confirm = true else onSwitch() }) {
+            Text("Use Auto diagnostics")
+        }
+    }
+    if (confirm) {
+        AlertDialog(
+            onDismissRequest = { confirm = false },
+            title = { Text("Switch sensor set?") },
+            text = { Text("Switching discards unsaved changes. To keep them, cancel and save the set in Live first.") },
+            confirmButton = { TextButton(onClick = { confirm = false; onSwitch() }) { Text("Switch") } },
+            dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel") } },
+        )
+    }
+}
+
+@Composable
 private fun AutoUpdateBar(enabled: Boolean, onToggle: () -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(AppSpace.xxs)) {
@@ -115,6 +146,7 @@ private fun HealthStatusHeader(
 ) {
     val issueText = when {
         summary == null -> "Waiting for data…"
+        activeIssueCount == 0 && summary.dataLimitations.isNotEmpty() -> "No issues detected in available data"
         activeIssueCount == 0 -> "All clear"
         activeIssueCount == 1 -> "1 active issue"
         else -> "$activeIssueCount active issues"
