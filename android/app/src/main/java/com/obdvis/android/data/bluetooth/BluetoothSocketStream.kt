@@ -14,7 +14,7 @@ class BluetoothSocketStream(private val socket: BluetoothSocket) {
 
     /**
      * Sends [command] bytes and reads the response until the ELM327 '>' prompt.
-     * Strips carriage returns; returns trimmed response text.
+     * Keep line boundaries so multi-ECU responses can be decoded independently.
      */
     fun sendAndReceive(command: String): String {
         outputStream.write(command.toByteArray(Charsets.US_ASCII))
@@ -33,7 +33,11 @@ class BluetoothSocketStream(private val socket: BluetoothSocket) {
             val ch = byte.toChar()
             when {
                 ch == '>'            -> break
-                ch == '\r'           -> { /* skip */ }
+                ch == '\r'           -> sb.append('\n')
+                sb.length >= 65_536  -> {
+                    close()
+                    throw IOException("ELM327 response exceeded 64 KiB without a prompt")
+                }
                 else                 -> sb.append(ch)
             }
         }

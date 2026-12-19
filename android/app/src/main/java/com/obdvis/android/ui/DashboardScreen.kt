@@ -58,18 +58,23 @@ fun DashboardScreen(viewModel: MainViewModel) {
     val activeFindingCount = activeFindings.count {
         it.value.status == FindingStatus.ACTIVE && it.value.finding.severity != FindingSeverity.INFO
     }
-    val dtcCount = (dtcScreenState as? DtcScreenState.Loaded)?.result?.totalCount ?: 0
+    val dtcCount = (dtcScreenState as? DtcScreenState.Loaded)?.result?.confirmedCount ?: 0
     val activeTab by viewModel.activeTab.collectAsState()
     var showFocusModes by rememberSaveable { mutableStateOf(false) }
+    var showDiagnostics by rememberSaveable { mutableStateOf(false) }
+    val recordingState by viewModel.recordingState.collectAsState()
+    val checkpointFailed by viewModel.checkpointFailed.collectAsState()
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var showAbout by rememberSaveable { mutableStateOf(false) }
 
     fun selectTab(tab: ActiveTab) {
+        showDiagnostics = false
         showFocusModes = false
         if (tab == ActiveTab.HEALTH && fuelTrimFocused) viewModel.setFuelTrimFocused(false)
         viewModel.setActiveTab(tab)
     }
 
+    BackHandler(enabled = showDiagnostics) { showDiagnostics = false }
     BackHandler(enabled = showSettings) { showSettings = false }
     BackHandler(enabled = showAbout) { showAbout = false }
     BackHandler(enabled = activeTab != ActiveTab.OVERVIEW && !showSettings && !showAbout) {
@@ -122,9 +127,25 @@ fun DashboardScreen(viewModel: MainViewModel) {
                 HorizontalDivider(color = Border)
             }
 
-            if (activeTab == ActiveTab.OVERVIEW) {
+            if (recordingState == RecordingState.PAUSED) {
+                StorageWarning("Recording paused. Check free space. Live readings continue.", viewModel::retryRecording)
+            }
+            if (checkpointFailed) {
+                StorageWarning("Recovery checkpoint failed. Retrying every 15 seconds.", viewModel::retryCheckpoint)
+            }
+            if (showDiagnostics) {
+                ConnectionPanelScreen(viewModel, Modifier.weight(1f)) { showDiagnostics = false }
+            } else if (activeTab == ActiveTab.OVERVIEW) {
                 OverviewScreen(
                     latestValues       = latestValues,
+                    onDiagnostics = { showDiagnostics = true },
+                    recordingLabel = when (recordingState) {
+                        RecordingState.WAITING -> "Waiting for samples"
+                        RecordingState.RECORDING -> "Recording"
+                        RecordingState.PAUSED -> "Recording paused"
+                        RecordingState.RETRYING -> "Retrying recording"
+                        RecordingState.RESUMED -> "Recording · gaps"
+                    },
                     adapterName        = (connectionState as? ConnectionState.Connected)?.deviceName,
                     demo               = viewModel.isDemoSession,
                     rates              = viewModel.readRates.collectAsState(initial = emptyMap()).value,
@@ -208,5 +229,14 @@ fun DashboardScreen(viewModel: MainViewModel) {
                 onSelect = ::selectTab,
             )
         }
+    }
+}
+
+@Composable
+private fun StorageWarning(message: String, onRetry: () -> Unit) {
+    Row(Modifier.fillMaxWidth().background(DangerContainer).padding(horizontal = AppSpace.md),
+        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+        Text(message, Modifier.weight(1f), color = Danger, style = MaterialTheme.typography.bodySmall)
+        TextButton(onClick = onRetry) { Text("Retry") }
     }
 }

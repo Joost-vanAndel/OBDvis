@@ -51,6 +51,8 @@ fun OverviewScreen(
     demo: Boolean = false,
     ecuResponseMs: Long? = null,
     rates: Map<String, Float> = emptyMap(),
+    onDiagnostics: (() -> Unit)? = null,
+    recordingLabel: String? = null,
 ) {
     val speed = latestValues["speed"]
     val rpm = latestValues["rpm"]
@@ -68,7 +70,7 @@ fun OverviewScreen(
                 .verticalScroll(rememberScrollState()).padding(AppSpace.md),
             verticalArrangement = Arrangement.spacedBy(AppSpace.sm),
         ) {
-            ConnectionPanel(adapterName, demo, rates, ecuResponseMs, battery, summary)
+            ConnectionPanel(adapterName, demo, rates, ecuResponseMs, battery, summary, onDiagnostics, recordingLabel)
 
             InstrumentPair(largeText,
                 first = { SpeedGauge("ENGINE SPEED", rpm, "rpm", 8000, EngineSignal, it) },
@@ -99,7 +101,8 @@ fun OverviewScreen(
 
 @Composable
 private fun ConnectionPanel(adapterName: String?, demo: Boolean, rates: Map<String, Float>,
-    ecuResponseMs: Long?, battery: Float?, summary: DiagnosticSummary?) {
+    ecuResponseMs: Long?, battery: Float?, summary: DiagnosticSummary?,
+    onDiagnostics: (() -> Unit)?, recordingLabel: String?) {
     val receiving = rates.any { (id, rate) -> id != "obd_voltage" && rate > 0f }
     val status = when {
         demo -> "Demo"
@@ -145,6 +148,12 @@ private fun ConnectionPanel(adapterName: String?, demo: Boolean, rates: Map<Stri
             if (!demo) LinkReading("LAST RESPONSE", ecuResponseMs?.let { "$it ms" } ?: "—",
                 Modifier.weight(1f), Alignment.CenterHorizontally)
             LinkReading("BATTERY", battery?.let { "%.1f V".format(it) } ?: "—", Modifier.weight(1f), Alignment.End)
+        }
+        if (onDiagnostics != null) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(recordingLabel.orEmpty(), Modifier.weight(1f), style = MaterialTheme.typography.labelSmall, color = SubText)
+                TextButton(onClick = onDiagnostics) { Text("Connection diagnostics") }
+            }
         }
     }
 }

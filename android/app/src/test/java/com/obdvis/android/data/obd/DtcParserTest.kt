@@ -89,20 +89,36 @@ class DtcParserTest {
     }
 
     @Test
-    fun `parse odd byte count drops count prefix byte`() {
-        // "43" + "03" (count=3) + "010203" = 4 bytes total after mode, odd → drop 0x03
-        // Remaining: [0x01, 0x02, 0x03] → still odd; only complete pair used → P0102
-        // Actually: "43" + "030102" + "0304" = "43030102" + "0304"
-        // bytes after "43": [0x03, 0x01, 0x02, 0x03, 0x04] size=5 → odd → drop first (0x03)
-        // remaining: [0x01, 0x02, 0x03, 0x04] → P0102, P0304
-        val result = DtcParser.parse("4303" + "0102" + "0304")
-        assertEquals(listOf("P0102", "P0304"), result)
+    fun `counted payload respects the declared number of pairs`() {
+        assertEquals(listOf("P0102", "P0304"), DtcParser.parse("430201020304"))
+        assertEquals(null, DtcParser.parseOrNull("430301020304", "43"))
+    }
+
+    @Test
+    fun `service bytes inside codes and hexadecimal digits are preserved`() {
+        assertEquals(listOf("P0430", "P0143", "P0A80", "C0301"), DtcParser.parse("43043001430A804301"))
+        assertEquals(listOf("P0470", "P0147"), DtcParser.parse("4704700147", "47"))
+    }
+
+    @Test
+    fun `numbered long responses and multiple ECUs preserve boundaries`() {
+        assertEquals(listOf("P0430", "P0143", "P0A80", "P0300"),
+            DtcParser.parse("008\r0:430304300143\r1:0A80\r430300"))
+    }
+
+    @Test
+    fun `invalid or incomplete replies are distinct from an empty scan`() {
+        for (raw in listOf("", "NO DATA", "ERROR", "7F0311", "430", "4301", "43ZZZZ",
+            "430300\rERROR", "008\r0:430304300143")) {
+            assertEquals(raw, null, DtcParser.parseOrNull(raw, "43"))
+        }
+        assertEquals(emptyList<String>(), DtcParser.parseOrNull("4300", "43"))
     }
 
     @Test
     fun `parse duplicate codes are deduplicated`() {
         // Two frames with same DTC
-        val result = DtcParser.parse("430102" + "430102")
+        val result = DtcParser.parse("430102\r430102")
         assertEquals(listOf("P0102"), result)
     }
 

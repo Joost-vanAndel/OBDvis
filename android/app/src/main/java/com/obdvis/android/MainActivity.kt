@@ -147,6 +147,8 @@ class MainActivity : ComponentActivity() {
                     PostDriveScreen(
                         sensorSets = viewModel.liveSensorSets.collectAsState().value,
                         drive = drive ?: postDrive!!,
+                        saveState = viewModel.saveState.collectAsState().value,
+                        onRetrySave = viewModel::retryDriveSave,
                         onRename = drive?.let { viewModel::renameSavedDrive },
                         onDismiss = viewModel::dismissPostDrive,
                         onSearchDtc = this::searchForDtc,

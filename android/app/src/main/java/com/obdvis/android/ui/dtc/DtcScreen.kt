@@ -1,6 +1,9 @@
 package com.obdvis.android.ui.dtc
 
 import com.obdvis.android.domain.health.CodeClear
+import com.obdvis.android.domain.health.DtcReadResult
+import java.text.DateFormat
+import java.util.Date
 import com.obdvis.android.ui.components.SectionHeading
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.border
@@ -39,7 +42,10 @@ fun DtcScreen(
             text    = {
                 Text(
                     "This will erase all stored DTCs from the ECU and reset readiness monitors. " +
-                    "The check-engine light will turn off. This cannot be undone.",
+                    "This cannot be undone." +
+                    if (state is DtcScreenState.Loaded && !state.result.complete)
+                        " The scan was incomplete. Codes that could not be read may also be erased."
+                    else "",
                     style = MaterialTheme.typography.bodySmall,
                 )
             },
@@ -66,7 +72,7 @@ fun DtcScreen(
 
         // ── Action row ──────────────────────────────────────────────────────
         val isBusy = state is DtcScreenState.Reading || state is DtcScreenState.Clearing
-        val canClear = state is DtcScreenState.Loaded && !state.result.isEmpty
+        val canClear = state is DtcScreenState.Loaded && state.result.confirmedCount > 0
 
         FlowRow(maxItemsInEachRow = if (LocalDensity.current.fontScale > 1.2f) 1 else 2,
             horizontalArrangement = Arrangement.spacedBy(AppSpace.xs), verticalArrangement = Arrangement.spacedBy(AppSpace.xs)) {
@@ -167,12 +173,33 @@ private fun IdleHint() {
 }
 
 @Composable
+internal fun DtcAvailability(result: DtcReadResult) {
+    fun message(mode: String, valid: Boolean, lastRead: Long?): String = when {
+        valid -> "$mode codes read successfully"
+        lastRead == null -> "$mode codes unavailable"
+        else -> "$mode codes unavailable. Showing last scan from ${DateFormat.getDateTimeInstance().format(Date(lastRead))}"
+    }
+    Text(message("Stored", result.storedValid, result.storedAtMs), color = SubText)
+    Text(message("Pending", result.pendingValid, result.pendingAtMs), color = SubText)
+}
+
+@Composable
 private fun LoadedContent(state: DtcScreenState.Loaded, onSearchDtc: (String) -> Unit) {
     if (state.justCleared) {
-        InfoBanner("DTCs cleared. Readiness monitors have been reset.")
+        InfoBanner(when {
+            !state.result.complete -> "Clear acknowledged. Verification incomplete. Read DTCs again."
+            !state.result.isEmpty -> "Clear acknowledged. The ECU still reports codes."
+            else -> "Clear acknowledged and verified."
+        })
+    }
+    if (!state.result.complete) {
+        ErrorCard(if (state.result.storedValid || state.result.pendingValid)
+            "Partial scan. Read DTCs again to retry the unavailable mode."
+        else "Scan failed. Check the connection and try again.")
+        DtcAvailability(state.result)
     }
 
-    if (state.result.isEmpty) {
+    if (state.result.complete && state.result.isEmpty) {
         Box(modifier = Modifier.fillMaxWidth().padding(top = 16.dp), contentAlignment = Alignment.Center) {
             Text("No fault codes found.", style = MaterialTheme.typography.bodySmall, color = SubText)
         }

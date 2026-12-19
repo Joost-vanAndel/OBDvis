@@ -9,6 +9,19 @@ import org.junit.Test
 
 class SampleStoreTest {
 
+    @Test
+    fun `display expires each PID independently without restoring disabled sensors or deleting history`() {
+        val store = SampleStore()
+        val displayed = mapOf("speed" to 60f, "coolant" to 90f)
+        for ((id, value) in displayed + ("rpm" to 1200f)) {
+            store.add(sample(id, value).copy(timestampMs = 10_000))
+        }
+        assertEquals(displayed, store.retainFresh(displayed, 12_000))
+        assertEquals(mapOf("coolant" to 90f), store.retainFresh(displayed, 12_001))
+        assertTrue(store.retainFresh(displayed, 25_001).isEmpty())
+        assertEquals(60f, store.latest("speed")?.value)
+    }
+
     private fun sample(pidId: String, value: Float, ageMs: Long = 0L) = SensorSample(
         pidId = pidId,
         elapsedSeconds = 0f,

@@ -14,6 +14,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SensorSelectionTest {
+    @Test fun demoSkipsUnsimulatedSensorsWithoutReportingAdapterFailures() = runBlocking {
+        val selected = listOf("oil_temp", "rpm").map { PidRegistry.byId.getValue(it) }
+        val session = DemoSession(enabledPids = { selected })
+        val readings = withTimeout(3_000) { session.readings().take(2).toList() }
+        assertEquals(listOf("rpm", "rpm"), readings.map { it.pidId })
+        val snapshot = session.diagnostics.snapshot(selected, 0f)
+        assertEquals(listOf(false, true), snapshot.sensors.map { it.supported })
+        assertEquals(0L, snapshot.failures)
+    }
+
     @Test fun demoUsesTheNewSelectionOnTheNextRequest() = runBlocking {
         val vm = MainViewModel()
         vm.selectSensorSet("engine")

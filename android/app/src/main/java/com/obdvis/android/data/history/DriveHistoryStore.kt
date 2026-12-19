@@ -50,6 +50,15 @@ class DriveHistoryStore(
         return load()
     }
 
+    /** Retain the recovery point until the completed summary can be read back. */
+    @Synchronized
+    internal fun finishDrive(drive: SavedDrive): List<SavedDrive> {
+        val history = save(drive)
+        if (history.none { it.id == drive.id }) throw IOException("Drive summary could not be verified")
+        clearCheckpoint(drive.id)
+        return history
+    }
+
     private fun writeCompleted(drive: SavedDrive) {
         ensureDirectory()
         val target = fileFor(drive.id)
@@ -111,9 +120,15 @@ class DriveHistoryStore(
         directory.listFiles { file -> file.extension == "samples" }?.sortedBy { it.lastModified() }?.forEach { file ->
             val id = file.nameWithoutExtension.toLongOrNull() ?: return@forEach
             if (id != checkpoint?.id && !fileFor(id).exists()) {
-                if (!sampleLog(id).hasCompleteRecord()) return@forEach
+                val readable = try {
+                    sampleLog(id).hasCompleteRecord()
+                } catch (_: IOException) {
+                    // A corrupt orphan must not block recovery of an unrelated checkpoint.
+                    false
+                }
+                if (!readable) return@forEach
                 val summary = PostDriveData(id, maxOf(id, file.lastModified()), emptyList(), 0)
-                writeCompleted(SavedDrive(summary, ""))
+                writeCompleted(SavedDrive(summary, "", recordingIncomplete = true))
                 recovered = read(fileFor(id))
             }
         }
@@ -216,7 +231,7 @@ class DriveHistoryStore(
 
 private object DriveRecordCodec {
     private const val MAGIC = 0x4F424448 // "OBDH"
-    private const val VERSION = 9
+    private const val VERSION = 11
     private const val MAX_STRING_BYTES = 10 * 1024 * 1024
     private const val MAX_COLLECTION_SIZE = 10_000
 
@@ -248,6 +263,10 @@ private object DriveRecordCodec {
 
             output.writeStringList(dtcResult.stored)
             output.writeStringList(dtcResult.pending)
+            output.writeString(dtcResult.storedStatus.name)
+            output.writeString(dtcResult.pendingStatus.name)
+            output.writeNullableLong(dtcResult.storedAtMs)
+            output.writeNullableLong(dtcResult.pendingAtMs)
             output.writeNullableFloat(peakRpm)
             output.writeNullableFloat(peakSpeedKph)
             output.writeNullableFloat(peakCoolantTempC)
@@ -280,6 +299,7 @@ private object DriveRecordCodec {
         output.writeString(drive.name.orEmpty())
         output.writeString(drive.adapterName.orEmpty())
         output.writeList(drive.markers) { writeFloat(it) }
+        output.writeBoolean(drive.recordingIncomplete)
     }
 
     fun read(input: DataInputStream): SavedDrive {
@@ -313,10 +333,15 @@ private object DriveRecordCodec {
                 put(state, (get(state) ?: 0) + input.readInt())
             }
         }
-        val dtcResult = DtcReadResult(
-            stored = input.readStringList(),
-            pending = input.readStringList(),
-        )
+        val stored = input.readStringList()
+        val pending = input.readStringList()
+        val dtcResult = if (version >= 10) DtcReadResult(
+            stored, pending, enumValueOf(input.readString()), enumValueOf(input.readString()),
+            input.readNullableLong(), input.readNullableLong(),
+        ) else {
+            // Older records cannot distinguish an empty read from a failed or skipped scan.
+            if (stored.isEmpty() && pending.isEmpty()) DtcReadResult.UNREAD else DtcReadResult(stored, pending)
+        }
         val peakRpm = input.readNullableFloat()
         val peakSpeedKph = input.readNullableFloat()
         val peakCoolantTempC = input.readNullableFloat()
@@ -373,6 +398,7 @@ private object DriveRecordCodec {
             name = if (version >= 8) extras.readString().ifEmpty { null } else null,
             adapterName = if (version >= 9) extras.readString().ifEmpty { null } else null,
             markers = if (version >= 9) extras.readList { readFloat() } else emptyList(),
+            recordingIncomplete = version >= 11 && extras.readBoolean(),
         )
     }
 

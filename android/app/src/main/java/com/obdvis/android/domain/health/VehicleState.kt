@@ -75,6 +75,7 @@ data class VehicleState(
     val monitorReadinessPacked: Float? = null,
     val electricDrive: Boolean = false,
     val driveStarted: Boolean = false,
+    val storedDtcsValid: Boolean = true,
 ) {
     val warmUpPhase: WarmUpPhase get() {
         val phase = WarmUpPhase.fromCoolant(coolantTempC)

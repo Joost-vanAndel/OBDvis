@@ -1,6 +1,7 @@
 package com.obdvis.android.domain
 
 import com.obdvis.android.domain.health.DtcReadResult
+import com.obdvis.android.domain.polling.ConnectionDiagnostics
 import com.obdvis.android.domain.model.PidDefinition
 import com.obdvis.android.domain.model.SensorSample
 import com.obdvis.android.domain.polling.PidPriorityGroups
@@ -41,6 +42,7 @@ class DemoSession(
     // Mutable so clearDtcs() takes effect immediately
     private val currentDtcs = simulatedDtcs.toMutableList()
     private val startNs = System.nanoTime()
+    override val diagnostics = ConnectionDiagnostics { (System.nanoTime() - startNs) / 1_000_000L }
     @Volatile private var currentSpeedKmh = 0f
     @Volatile private var currentRpm = 850f
 
@@ -57,11 +59,13 @@ class DemoSession(
     }
 
     override fun readings(): Flow<SensorSample> = flow {
+        val simulated = pollSnapshot().keys
+        diagnostics.discovered(simulated, demo = true)
         val continuity = PollingContinuity()
         val scheduler = PriorityPollScheduler { (System.nanoTime() - startNs) / 1_000_000L }
         var lastVoltageMs = -OBDSession.VOLTAGE_POLL_INTERVAL_MS
         while (currentCoroutineContext().isActive) {
-            val pids = enabledPids()
+            val pids = enabledPids().filter { it.id in simulated }
             continuity.update(pids)
 
             if (pids.isEmpty()) {
@@ -90,12 +94,11 @@ class DemoSession(
             currentSpeedKmh = values["speed"] ?: currentSpeedKmh
             currentRpm      = values["rpm"]   ?: currentRpm
 
-            val value = values[pid.id]
-            if (pid.hex != null) scheduler.recordResponse(pid.id, value != null)
-            if (value != null) {
-                emit(SensorSample(pidId = pid.id, elapsedSeconds = elapsed, value = value,
-                    timestampMs = System.currentTimeMillis(), latencyMs = 80, startsSegment = continuity.onReading(pid.id)))
-            }
+            val value = values.getValue(pid.id)
+            if (pid.hex != null) scheduler.recordResponse(pid.id, true)
+            diagnostics.success(pid.id, 80)
+            emit(SensorSample(pidId = pid.id, elapsedSeconds = elapsed, value = value,
+                timestampMs = System.currentTimeMillis(), latencyMs = 80, startsSegment = continuity.onReading(pid.id)))
             delay(80)  // Simulated adapter latency per request
         }
     }

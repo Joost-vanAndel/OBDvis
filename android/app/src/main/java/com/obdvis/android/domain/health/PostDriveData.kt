@@ -24,7 +24,7 @@ data class PostDriveData(
     val findingRecords: List<FindingRecord>,
     val totalHealthChecks: Int,
     val operatingStateCounts: Map<OperatingState, Int> = emptyMap(),
-    val dtcResult: DtcReadResult = DtcReadResult(),
+    val dtcResult: DtcReadResult = DtcReadResult.UNREAD,
     val peakRpm: Float? = null,
     val peakSpeedKph: Float? = null,
     val peakCoolantTempC: Float? = null,

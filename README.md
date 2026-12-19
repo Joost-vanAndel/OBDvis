@@ -31,10 +31,15 @@ Captured in demo mode with simulated sensor readings and fault codes. Select a s
   warm-up. The post-drive report shows the share of the drive spent warming up.
 - Fuel Trim Deep Dive with 60-second trends, per-bank values, and focused findings.
 - Stored and pending DTC reading, generic system guidance, user-initiated web search,
-  and clear-code confirmation.
+  and clear-code confirmation. If either scan fails, the DTC screen labels that mode
+  unavailable and shows when its previous codes were read. After a clear, the app
+  reports whether it could verify the result.
 - Persistent finding history and a post-drive summary with occurrences, operating-state
   breakdown, and peak values.
 - Overview with prominent speed, an RPM arc, coolant and voltage readings, vehicle state, and G-force.
+- Live readings expire on the phone and Android Auto when a sensor stops reporting.
+  Health marks an issue **Unconfirmed** if it can no longer evaluate the rule.
+  The issue clears only after a check with enough data rules it out.
 - Live OBD-II gauges and charts with selectable PIDs and normalization. Pan or pinch
   to inspect the whole drive. Tap the corner reset icon to follow the latest 90 seconds. CSV
   export includes every recorded reading, including during long drives.
@@ -60,6 +65,21 @@ Captured in demo mode with simulated sensor readings and fault codes. Select a s
 - Bluetooth ELM327 connection flow, a built-in demo mode, and read-only Android Auto views
   for key sensors and health findings.
 
+## Connection diagnostics
+
+Open **Overview → ECU Link → Connection diagnostics** during a drive or in Demo.
+The panel refreshes once per second. It shows connection time, successful readings
+per second over the last 10 seconds, and median and slowest response times for the
+last 100 successful ECU polls. Adapter voltage contributes to the read rate only.
+Failure counts cover sensor polls for the whole session, including deselected sensors.
+The selected sensor list shows the age of each reading and any retry countdown.
+If the ECU does not return a usable support bitmap, the app probes selected sensors.
+
+You can cancel a pending Bluetooth connection. Each socket connection attempt times
+out after 15 seconds. If an ELM327 command remains blocked two seconds beyond its
+normal timeout, OBDvis closes the socket and ends the session. Select the adapter
+again to reconnect.
+
 ## Background recording
 
 During a Bluetooth drive you can lock the phone or switch apps. A foreground service
@@ -67,6 +87,15 @@ keeps the session active and a partial wake lock keeps the CPU awake in the back
 Allow notifications to see the adapter, elapsed time and active findings. Tap the
 notification to return to the dashboard. Use **End Drive** in the app to finish.
 Removing the app from Recents or force-stopping it can interrupt recording.
+
+If recording pauses, check free space and tap **Retry**. Live monitoring continues.
+The recording resumes with the next reading and the summary flags any gaps.
+Recovery checkpoints retry every 15 seconds. If the final save fails, keep the
+summary open to retry or export the available CSV before leaving.
+
+The **End Drive** icon highlights after five seconds of fresh readings below
+50 RPM and 5 km/h, once the engine has run. Movement or stale readings reset
+the timer. The drive continues until you end it or the connection closes.
 
 Background health checks run every second by default after startup. Under **Settings →
 Background health checks**, increase the interval to reduce CPU work. This can delay

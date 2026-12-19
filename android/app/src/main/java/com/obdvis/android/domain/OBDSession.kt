@@ -1,17 +1,19 @@
 package com.obdvis.android.domain
 
 import android.util.Log
+import android.os.SystemClock
+import com.obdvis.android.domain.polling.ConnectionDiagnostics
 import com.obdvis.android.data.bluetooth.BluetoothSocketStream
 import com.obdvis.android.data.obd.DtcParser
 import com.obdvis.android.data.obd.ElmCommandSender
 import com.obdvis.android.domain.health.DtcReadResult
+import com.obdvis.android.domain.health.DtcStatus
 import com.obdvis.android.data.obd.ElmInitializer
 import com.obdvis.android.data.obd.ObdResponseParser
 import com.obdvis.android.domain.model.PidDefinition
 import com.obdvis.android.domain.model.SensorSample
 import com.obdvis.android.domain.polling.PriorityPollScheduler
 import java.io.IOException
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -38,6 +40,7 @@ class OBDSession(
         weightFn: () -> (String) -> Float,
     ) : this(stream, enabledPids, weightFn, { null })
 
+    override val diagnostics = ConnectionDiagnostics(SystemClock::elapsedRealtime)
     private val sender = ElmCommandSender(stream)
     private val parser = ObdResponseParser()
     // Serializes all ELM327 send/receive calls so the polling loop and one-shot
@@ -67,94 +70,60 @@ class OBDSession(
         supportedPids = allSupported   // expose for pollSnapshot()
         val supportedIds = allSupported.map { it.id }.toSet()
 
+        diagnostics.discovered(supportedIds.takeIf { supportedHexes != null })
         val sessionStartNs = System.nanoTime()
         val scheduler = PriorityPollScheduler()
         val continuity = PollingContinuity()
-        var lastVoltagePollMs = 0L
+        var nextVoltageMs = 0L
         var consecutiveFailures = 0
 
         while (currentCoroutineContext().isActive) {
+            sender.checkConnection()
             val selected = enabledPids()
             continuity.update(selected)
-            val pids = selected.filter { it.id in supportedIds }
-
-            // Interleave ATRV voltage reads every VOLTAGE_POLL_INTERVAL_MS.
-            // Track the last *attempt* time so a failed read doesn't cause a retry spin.
-            val voltageAge = System.currentTimeMillis() - lastVoltagePollMs
-            if (voltageAge > VOLTAGE_POLL_INTERVAL_MS && selected.any { it.id == "obd_voltage" }) {
-                lastVoltagePollMs = System.currentTimeMillis()
-                if (!currentCoroutineContext().isActive) break
-                val sample = try {
-                    val readStart = System.currentTimeMillis()
-                    val (response, elapsed) = mutex.withLock {
-                        val r = sender.send("ATRV\r", timeoutMs = 600)
-                        val e = (System.nanoTime() - sessionStartNs) / 1_000_000_000f
-                        r to e
-                    }
-                    consecutiveFailures = 0
-                    val latency = System.currentTimeMillis() - readStart
-                    val voltage = parseAtrvVoltage(response)
-                    voltage?.let {
-                        SensorSample(pidId = "obd_voltage", elapsedSeconds = elapsed, value = it,
-                            timestampMs = System.currentTimeMillis(), latencyMs = latency,
-                            startsSegment = continuity.onReading("obd_voltage"))
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    if (++consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
-                        stream.close()
-                        throw IOException("ELM327 unresponsive: $MAX_CONSECUTIVE_FAILURES consecutive command failures")
-                    }
-                    null
-                }
-                if (sample != null) emit(sample)
-                continue
+            val now = SystemClock.elapsedRealtime()
+            val voltage = if (now >= nextVoltageMs) selected.firstOrNull { it.id == "obd_voltage" } else null
+            val pid = voltage ?: run {
+                val pids = selected.filter { it.id in supportedIds }
+                val weights = liveWeightFn()
+                if (weights == null) scheduler.nextPid(pids, weightFn()) else scheduler.nextLivePid(pids, weights)
             }
-
-            val liveWeights = liveWeightFn()
-            val pid = if (liveWeights == null) scheduler.nextPid(pids, weightFn())
-                else scheduler.nextLivePid(pids, liveWeights)
             if (pid == null) { delay(200); continue }
-            val sample = try {
-                val readStart = System.currentTimeMillis()
-                val (response, elapsed) = mutex.withLock {
-                    val r = sender.send("01${pid.hex}\r", timeoutMs = 600)
-                    val e = (System.nanoTime() - sessionStartNs) / 1_000_000_000f
-                    r to e
+            if (voltage != null) nextVoltageMs = now + VOLTAGE_POLL_INTERVAL_MS
+            val command = if (voltage != null) "ATRV\r" else "01${pid.hex}\r"
+            val reading = try {
+                mutex.withLock {
+                    // Exclude time queued behind a manual DTC command.
+                    val startNs = System.nanoTime()
+                    val response = sender.send(command, timeoutMs = 600)
+                    val endNs = System.nanoTime()
+                    Triple(response, (endNs - startNs) / 1_000_000L, (endNs - sessionStartNs) / 1_000_000_000f)
                 }
-                consecutiveFailures = 0
-                val latency = System.currentTimeMillis() - readStart
-                val value = parser.parse(pid, response)
-                scheduler.recordResponse(pid.id, hasValue = value != null)
-                if (value == null) continue
-                SensorSample(
-                    pidId = pid.id,
-                    elapsedSeconds = elapsed,
-                    value = value,
-                    timestampMs = System.currentTimeMillis(),
-                    latencyMs = latency,
-                    startsSegment = continuity.onReading(pid.id),
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
+            } catch (e: IOException) {
+                diagnostics.failure(pid.id, if (voltage != null) nextVoltageMs else 0L, transport = true)
+                sender.checkConnection()
                 if (++consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
                     stream.close()
-                    throw IOException("ELM327 unresponsive: $MAX_CONSECUTIVE_FAILURES consecutive command failures")
+                    throw IOException("ELM327 unresponsive: $MAX_CONSECUTIVE_FAILURES consecutive command failures", e)
                 }
                 continue
             }
-            emit(sample)
+            consecutiveFailures = 0
+            val (response, latency, elapsed) = reading
+            val value = if (voltage != null) parseAtrvVoltage(response) else parser.parse(pid, response)
+            if (voltage == null) scheduler.recordResponse(pid.id, value != null)
+            if (value == null) {
+                diagnostics.failure(pid.id, if (voltage != null) nextVoltageMs else scheduler.retryAtMs(pid.id))
+                continue
+            }
+            diagnostics.success(pid.id, latency)
+            emit(SensorSample(pid.id, elapsed, value, System.currentTimeMillis(), latency, continuity.onReading(pid.id)))
         }
     }
 
     companion object {
         internal const val VOLTAGE_POLL_INTERVAL_MS = 5_000L
-        // After this many consecutive send failures the socket is closed and the session
-        // ends with an error. Closing the socket is the only reliable way to unblock a
-        // stuck BluetoothSocket.getInputStream().read() on Android — Thread.interrupt()
-        // is ignored by the native Bluetooth stack.
+        // Short failures can recover. A watchdog closure terminates immediately.
         private const val MAX_CONSECUTIVE_FAILURES = 5
     }
 
@@ -179,19 +148,8 @@ class OBDSession(
         return values
     }
 
-    /**
-     * Queries stored DTCs (mode 03) and pending DTCs (mode 07).
-     * Uses a 3 s timeout per command — some ECUs are slow on these modes.
-     * Returns empty lists on any error or if the mode is unsupported.
-     */
     override suspend fun readDtcs(): DtcReadResult = mutex.withLock {
-        try {
-            val stored  = DtcParser.parse(sender.send("03\r", timeoutMs = 3000), responseMode = "43")
-            val pending = DtcParser.parse(sender.send("07\r", timeoutMs = 3000), responseMode = "47")
-            DtcReadResult(stored = stored, pending = pending)
-        } catch (_: Exception) {
-            DtcReadResult()
-        }
+        readDtcModes { command -> sender.send(command, timeoutMs = 3000) }
     }
 
     /**
@@ -200,11 +158,27 @@ class OBDSession(
      */
     override suspend fun clearDtcs(): Boolean = mutex.withLock {
         try {
-            val response = sender.send("04\r", timeoutMs = 3000)
-                .replace("\\s".toRegex(), "").uppercase()
-            response.contains("44") || response.contains("OK")
-        } catch (_: Exception) {
+            sender.send("04\r", timeoutMs = 3000).lineSequence().any { it.trim() == "44" }
+        } catch (_: IOException) {
             false
         }
     }
+}
+
+/** Isolate mode failures while keeping both requests inside the session's command lock. */
+internal suspend fun readDtcModes(send: suspend (String) -> String): DtcReadResult {
+    suspend fun readCodes(command: String, mode: String): List<String>? = try {
+        DtcParser.parseOrNull(send(command), mode)
+    } catch (_: IOException) {
+        null
+    }
+
+    val stored = readCodes("03\r", "43")
+    val pending = readCodes("07\r", "47")
+    return DtcReadResult(
+        stored = stored.orEmpty(),
+        pending = pending.orEmpty(),
+        storedStatus = if (stored == null) DtcStatus.FAILED else DtcStatus.VALID,
+        pendingStatus = if (pending == null) DtcStatus.FAILED else DtcStatus.VALID,
+    )
 }

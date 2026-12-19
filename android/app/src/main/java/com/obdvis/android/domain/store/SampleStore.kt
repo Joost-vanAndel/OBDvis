@@ -1,6 +1,7 @@
 package com.obdvis.android.domain.store
 
 import com.obdvis.android.domain.model.SensorSample
+import com.obdvis.android.domain.polling.PidPriorityGroups
 import kotlin.math.sqrt
 
 /**
@@ -40,6 +41,14 @@ class SampleStore {
     fun latestFresh(pidId: String, maxAgeMs: Long): SensorSample? {
         val sample = latest(pidId) ?: return null
         return if (System.currentTimeMillis() - sample.timestampMs <= maxAgeMs) sample else null
+    }
+
+    /** Filter only displayed IDs so a disabled sensor cannot reappear from history. */
+    fun retainFresh(displayed: Map<String, Float>, nowMs: Long): Map<String, Float> = synchronized(lock) {
+        displayed.filterKeys { id ->
+            val timestamp = samples[id]?.lastOrNull()?.timestampMs ?: return@filterKeys false
+            nowMs - timestamp in 0..PidPriorityGroups.maxAgeMs(id)
+        }
     }
 
     fun latestFreshValue(pidId: String, maxAgeMs: Long): Float? =
