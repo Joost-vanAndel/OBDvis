@@ -26,7 +26,7 @@ class FindingStateManager {
         private const val MAX_EVENT_LOG = 200
     }
 
-    private enum class InternalStatus { PENDING, ACTIVE, FADING }
+    private enum class InternalStatus { PENDING, ACTIVE, UNCONFIRMED, FADING }
 
     private data class InternalRecord(
         val finding: DiagnosticFinding,
@@ -106,9 +106,10 @@ class FindingStateManager {
                         fadingSinceMs = null,
                     )
                 }
-                existing.status == InternalStatus.ACTIVE -> {
+                existing.status == InternalStatus.ACTIVE || existing.status == InternalStatus.UNCONFIRMED -> {
                     val prevSeverity = existing.finding.severity
                     records[finding.id] = existing.copy(
+                        status = InternalStatus.ACTIVE,
                         finding = finding,
                         lastSeenMs = now,
                         occurrenceCount = existing.occurrenceCount + 1,
@@ -127,10 +128,13 @@ class FindingStateManager {
             if (id in newById) continue
             when (record.status) {
                 InternalStatus.PENDING -> toRemove.add(id) // disappeared before graduating — silent
-                InternalStatus.ACTIVE -> records[id] = record.copy(
-                    status = InternalStatus.FADING,
-                    fadingSinceMs = now,
-                )
+                InternalStatus.ACTIVE, InternalStatus.UNCONFIRMED -> {
+                    records[id] = if (id in eligibleIds) {
+                        record.copy(status = InternalStatus.FADING, fadingSinceMs = now)
+                    } else {
+                        record.copy(status = InternalStatus.UNCONFIRMED)
+                    }
+                }
                 InternalStatus.FADING -> {
                     if ((now - (record.fadingSinceMs ?: now)) >= FADING_DURATION_MS) {
                         clearedRecords[id] = record
@@ -185,7 +189,12 @@ class FindingStateManager {
                     lastSeenMs = r.lastSeenMs,
                     occurrenceCount = r.occurrenceCount,
                     peakSeverity = r.peakSeverity,
-                    status = if (r.status == InternalStatus.ACTIVE) FindingStatus.ACTIVE else FindingStatus.FADING,
+                    status = when (r.status) {
+                        InternalStatus.ACTIVE -> FindingStatus.ACTIVE
+                        InternalStatus.UNCONFIRMED -> FindingStatus.UNCONFIRMED
+                        InternalStatus.FADING -> FindingStatus.FADING
+                        InternalStatus.PENDING -> error("Pending findings are hidden")
+                    },
                     fadingSinceMs = r.fadingSinceMs,
                     eligibleCount = eligibleCounts[id] ?: 0,
                 )

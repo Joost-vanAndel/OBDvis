@@ -42,6 +42,11 @@ object PidPriorityGroups {
         else           -> 1f
     }
 
+    // At 4 reads/s a full sensor rotation can take over 5 s, and timing is polled less often.
+    // Keep the stricter limits below for diagnostics and engine-off detection.
+    fun displayMaxAgeMs(pidId: String): Long =
+        maxAgeMs(pidId).coerceAtLeast(if (pidId == "timing") 8_000L else 6_000L)
+
     // Maximum acceptable age (ms) for each PID before it's considered stale for diagnostics.
     private val MAX_AGE_MS: Map<String, Long> = mapOf(
         "rpm"             to 2_000L,

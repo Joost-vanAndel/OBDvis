@@ -12,6 +12,7 @@ internal data class DriveStatus(
     val background: Boolean,
     val startedMs: Long? = null,
     val message: String = "Monitoring…",
+    val storageWarning: String? = null,
 )
 
 class DriveService : Service() {

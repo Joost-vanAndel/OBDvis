@@ -11,6 +11,44 @@ class DiagnosticsInterpreterTest {
 
     private val emptyStore = SampleStore()
 
+    @Test
+    fun `lost coolant data cannot resolve overheating`() {
+        val manager = FindingStateManager()
+        val id = "engine_overheating"
+        fun check(coolant: Float?, now: Long): FindingRecord? {
+            val result = DiagnosticsInterpreter.interpret(state(coolantTempC = coolant), emptyStore)
+            return manager.merge(result.findings, result.eligibleFindingIds, now)[id]
+        }
+        assertEquals(FindingStatus.ACTIVE, check(110f, 0)?.status)
+        assertEquals(FindingStatus.UNCONFIRMED, check(null, 1_000)?.status)
+        assertEquals(FindingStatus.UNCONFIRMED, check(null, 60_000)?.status)
+        assertTrue(manager.clearedFindings().none { it.finding.id == id })
+        assertEquals(FindingStatus.ACTIVE, check(110f, 61_000)?.status)
+        assertEquals(FindingStatus.UNCONFIRMED, check(null, 62_000)?.status)
+        assertEquals(FindingStatus.FADING, check(90f, 63_000)?.status)
+        assertEquals(null, check(90f, 78_000))
+        assertEquals(2, manager.clearedFindings().single { it.finding.id == id }.occurrenceCount)
+    }
+
+    @Test
+    fun `DTC eligibility depends on stored scan independently of engine readings`() {
+        val id = DiagnosticFindingIds.DTC_PRESENT
+        val cached = state(rpm = null, coolantTempC = null, activeDtcs = listOf("P0430"))
+        assertTrue(hasFinding(id, DiagnosticsInterpreter.interpret(cached, emptyStore)))
+        val unavailable = DiagnosticsInterpreter.interpret(cached.copy(storedDtcsValid = false), emptyStore)
+        assertFalse(hasFinding(id, unavailable))
+        assertFalse(id in unavailable.eligibleFindingIds)
+        assertTrue(id in DiagnosticsInterpreter.interpret(cached.copy(activeDtcs = emptyList()), emptyStore).eligibleFindingIds)
+    }
+
+    @Test
+    fun `cold oil rule needs RPM and warmed coolant can resolve thermostat warning`() {
+        val result = DiagnosticsInterpreter.interpret(
+            state(rpm = null, oilTempC = 10f, coolantTempC = 95f, engineRunTimeSec = 3600f), emptyStore)
+        assertFalse("oil_cold_high_rpm" in result.eligibleFindingIds)
+        assertTrue("thermostat_stuck_open" in result.eligibleFindingIds)
+    }
+
     /**
      * Minimal VehicleState that passes hasMinimumData (rpm != null || coolantTempC != null).
      * Override only the fields relevant to each test.

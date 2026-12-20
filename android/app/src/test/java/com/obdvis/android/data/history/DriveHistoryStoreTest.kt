@@ -3,6 +3,7 @@ package com.obdvis.android.data.history
 import com.obdvis.android.domain.health.CodeClear
 import com.obdvis.android.domain.health.DiagnosticFinding
 import com.obdvis.android.domain.health.DtcReadResult
+import com.obdvis.android.domain.health.DtcStatus
 import com.obdvis.android.domain.health.FindingConfidence
 import com.obdvis.android.domain.health.FindingRecord
 import com.obdvis.android.domain.health.FindingSeverity
@@ -21,6 +22,41 @@ import java.nio.file.Files
 
 class DriveHistoryStoreTest {
     private val directory = Files.createTempDirectory("obdvis-drive-history").toFile()
+
+    @Test
+    fun `partial scan and last known codes survive checkpoint recovery`() {
+        val store = DriveHistoryStore(directory)
+        val drive = savedDrive(1000, 2000)
+        val partial = DtcReadResult.UNREAD.refreshedBy(DtcReadResult(listOf("P0430")), 1100)
+            .refreshedBy(DtcReadResult(storedStatus = DtcStatus.FAILED), 1500)
+        store.saveCheckpoint(drive.copy(summary = drive.summary.copy(dtcResult = partial)))
+        assertEquals(partial, store.recoverCheckpoint()?.summary?.dtcResult)
+        assertEquals(partial, store.load().single().summary.dtcResult)
+    }
+
+    @Test fun failedFinalSaveKeepsCheckpointAndCanBeRetried() {
+        val store = DriveHistoryStore(directory)
+        val drive = savedDrive(1000, 2000).copy(recordingIncomplete = true)
+        store.saveCheckpoint(drive)
+        val obstacle = directory.resolve("1000.obd-drive.tmp")
+        assertTrue(obstacle.mkdir())
+        obstacle.resolve("blocked").writeText("occupied")
+        try {
+            store.finishDrive(drive)
+            org.junit.Assert.fail("expected storage failure")
+        } catch (_: java.io.IOException) { }
+        assertTrue(directory.resolve("active-drive.checkpoint").isFile)
+        assertTrue(obstacle.deleteRecursively())
+        assertTrue(store.finishDrive(drive).single().recordingIncomplete)
+        assertFalse(directory.resolve("active-drive.checkpoint").exists())
+    }
+
+    @Test fun malformedOrphanDoesNotBlockValidCheckpoint() {
+        val store = DriveHistoryStore(directory)
+        store.sampleLog(500).file.writeText("bad magic")
+        store.saveCheckpoint(savedDrive(1000, 2000))
+        assertEquals(1000L, store.recoverCheckpoint()?.id)
+    }
 
     @After
     fun tearDown() {
@@ -94,6 +130,7 @@ class DriveHistoryStoreTest {
         }
         val saved = DriveHistoryStore(directory).load().single()
         assertEquals(800f, saved.summary.peakRpm)
+        assertEquals(DtcReadResult.UNREAD, saved.summary.dtcResult)
         assertEquals(null, saved.summary.peakOilTempC)
         assertEquals(null, saved.summary.averageReadRateHz)
         assertTrue(saved.summary.clearHistory.isEmpty())

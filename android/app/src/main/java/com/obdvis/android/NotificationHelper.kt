@@ -54,7 +54,7 @@ class NotificationHelper(context: Context) {
         return NotificationCompat.Builder(ctx, CHANNEL_ID_STANDING)
             .setSmallIcon(android.R.drawable.ic_menu_compass)
             .setContentTitle(if (status.startedMs == null) "Connecting to ${status.device}" else "Connected to ${status.device}")
-            .setContentText(status.message)
+            .setContentText(status.storageWarning?.let { "$it · ${status.message}" } ?: status.message)
             .apply { status.startedMs?.let { setWhen(it).setUsesChronometer(true) } }
             .setOngoing(true)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)

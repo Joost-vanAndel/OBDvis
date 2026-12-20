@@ -82,7 +82,9 @@ fun VehicleHealthScreen(
                 IdleContent()
 
             else -> {
-                HealthStatusHeader(summary = summary, activeIssueCount = activeIssues)
+                HealthStatusHeader(summary, activeIssues, activeFindings.values.count {
+                    it.status == FindingStatus.UNCONFIRMED && it.finding.severity != FindingSeverity.INFO
+                })
                 ContinuousFindingsList(activeFindings, onOpenDtcs)
                 PastFindingsSection(pastFindings)
                 DataLimitationsCard(summary?.dataLimitations ?: emptyList())
@@ -143,9 +145,11 @@ private fun AutoUpdateBar(enabled: Boolean, onToggle: () -> Unit) {
 private fun HealthStatusHeader(
     summary: DiagnosticSummary?,
     activeIssueCount: Int,
+    unconfirmed: Int,
 ) {
     val issueText = when {
         summary == null -> "Waiting for data…"
+        unconfirmed > 0 -> "$activeIssueCount active · $unconfirmed unconfirmed"
         activeIssueCount == 0 && summary.dataLimitations.isNotEmpty() -> "No issues detected in available data"
         activeIssueCount == 0 -> "All clear"
         activeIssueCount == 1 -> "1 active issue"
@@ -153,7 +157,7 @@ private fun HealthStatusHeader(
     }
     val issueColor = when {
         summary == null -> SubText
-        activeIssueCount == 0 -> AllClearGreen
+        activeIssueCount == 0 && unconfirmed == 0 -> AllClearGreen
         else -> SubText
     }
     val wc = summary?.windowContext
@@ -281,7 +285,9 @@ private fun FindingCard(record: FindingRecord, onOpenDtcs: (() -> Unit)? = null)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(AppSpace.sm), verticalArrangement = Arrangement.spacedBy(AppSpace.xxs)) {
                 Text(record.finding.severity.name.lowercase().replaceFirstChar { it.uppercase() } + " severity",
                     style = MaterialTheme.typography.labelSmall, color = accentColor)
-                if (onOpenDtcs == null) {
+                if (record.status == FindingStatus.UNCONFIRMED) {
+                    Text("Unconfirmed · waiting for data", color = SubText, style = MaterialTheme.typography.labelSmall)
+                } else if (onOpenDtcs == null) {
                     val time = java.text.DateFormat.getTimeInstance().format(java.util.Date(record.lastSeenMs))
                     Text("Last seen $time", style = MaterialTheme.typography.labelSmall, color = SubText)
                 } else FindingLifecycleBadge(record)

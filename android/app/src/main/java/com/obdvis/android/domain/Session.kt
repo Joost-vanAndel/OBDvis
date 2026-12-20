@@ -1,6 +1,7 @@
 package com.obdvis.android.domain
 
 import com.obdvis.android.domain.health.DtcReadResult
+import com.obdvis.android.domain.polling.ConnectionDiagnostics
 import com.obdvis.android.domain.model.SensorSample
 import kotlinx.coroutines.flow.Flow
 
@@ -9,12 +10,14 @@ import kotlinx.coroutines.flow.Flow
  * Implemented by [OBDSession] (real hardware) and [DemoSession] (simulated).
  */
 interface Session {
+    val diagnostics: ConnectionDiagnostics? get() = null
+
     /** Continuously emits [SensorSample] values until the collecting coroutine is cancelled. */
     fun readings(): Flow<SensorSample>
 
     /**
      * Reads stored (mode 03) and pending (mode 07) DTCs from the ECU.
-     * Returns empty lists if no codes are present, the mode is unsupported, or communication fails.
+     * Check each mode's status before interpreting an empty list.
      */
     suspend fun readDtcs(): DtcReadResult
 

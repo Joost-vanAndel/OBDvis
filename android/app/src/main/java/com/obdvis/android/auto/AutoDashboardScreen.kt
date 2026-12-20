@@ -29,6 +29,8 @@ import com.obdvis.android.domain.health.DiagnosticFinding
 import com.obdvis.android.domain.health.FindingSeverity
 import com.obdvis.android.domain.model.ConnectionState
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 
 private val SENSOR_SECTIONS = listOf(
     "Engine"      to listOf("rpm", "load", "coolant", "oil_temp", "intake_temp", "run_time"),
@@ -64,6 +66,15 @@ class AutoDashboardScreen(carContext: CarContext) : Screen(carContext) {
                         latestValues = it
                         // Only redraw for Overview — rebuilding list templates resets scroll position
                         if (activeTabId == TAB_OVERVIEW) invalidate()
+                    }
+                }
+                // Refresh a visible list at a bounded rate rather than on every ECU response.
+                lifecycleScope.launch {
+                    var displayed = latestValues
+                    while (isActive) {
+                        delay(1_000)
+                        if (activeTabId == TAB_SENSORS && latestValues != displayed) invalidate()
+                        displayed = latestValues
                     }
                 }
                 lifecycleScope.launch {

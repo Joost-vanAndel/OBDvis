@@ -1,12 +1,12 @@
 package com.obdvis.android.domain.health
 
-enum class FindingStatus { ACTIVE, FADING }
+enum class FindingStatus { ACTIVE, FADING, UNCONFIRMED }
 
 /**
  * Persistent, lifecycle-aware wrapper around a [DiagnosticFinding].
  *
  * Unlike a raw finding (which is ephemeral per interpreter cycle), a FindingRecord survives
- * across cycles: it enters as ACTIVE when first detected, lingers as FADING for
+ * across cycles. Missing evidence makes a finding UNCONFIRMED. An eligible negative starts FADING for
  * [FindingStateManager.FADING_DURATION_MS] after the condition clears, then is removed.
  * [occurrenceCount] accumulates across re-activations within the same session.
  */

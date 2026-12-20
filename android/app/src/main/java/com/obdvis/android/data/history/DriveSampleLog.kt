@@ -8,6 +8,7 @@ import java.io.DataOutputStream
 import java.io.EOFException
 import java.io.File
 import java.io.IOException
+import java.io.FileOutputStream
 import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.util.Formatter
@@ -21,19 +22,29 @@ internal fun legacyGap(previous: Float, current: Float) = current - previous > 1
 /** Append-only per-drive file. The PID dictionary travels with the data across app upgrades. */
 data class DriveSampleLog(val file: File) {
     class Writer internal constructor(
-        private val output: OutputStream,
+        private val output: FileOutputStream,
         ids: List<String>,
+        private var validBytes: Long,
     ) : Closeable {
         private val indices = ids.withIndex().associate { it.value to it.index }
         private val record = ByteBuffer.allocate(Format.OBS2.bytes)
 
+        private var interrupted = false
+
         fun append(sample: SensorSample) {
+            if (interrupted) {
+                // A failed write may have left part of a record. Resume at the last complete one.
+                output.channel.truncate(validBytes).position(validBytes)
+            }
             record.clear()
             record.putFloat(sample.elapsedSeconds)
             record.putShort(indices.getValue(sample.pidId).toShort())
             record.putFloat(sample.value)
             record.put(if (sample.startsSegment) 1.toByte() else 0.toByte())
+            interrupted = true
             output.write(record.array())
+            validBytes += record.capacity()
+            interrupted = false
         }
 
         override fun close() = output.close()
@@ -48,12 +59,17 @@ data class DriveSampleLog(val file: File) {
             ids.forEach(out::writeUTF)
         }
         if (!file.createNewFile()) throw IOException("Drive recording already exists")
-        val output = file.outputStream()
         try {
-            header.writeTo(output)
-            return Writer(output, ids)
+            val output = file.outputStream()
+            try {
+                header.writeTo(output)
+                return Writer(output, ids, header.size().toLong())
+            } catch (e: IOException) {
+                output.close()
+                throw e
+            }
         } catch (e: IOException) {
-            output.close()
+            file.delete() // Only the file just created by this call, never an existing recording.
             throw e
         }
     }

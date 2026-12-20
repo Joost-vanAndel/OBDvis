@@ -2,6 +2,7 @@ package com.obdvis.android.ui
 
 import com.obdvis.android.ui.components.AppHeader
 import com.obdvis.android.ui.dtc.ClearHistory
+import com.obdvis.android.ui.dtc.DtcAvailability
 import androidx.compose.ui.geometry.Offset
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
@@ -31,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.obdvis.android.domain.LiveSensorSets
 import com.obdvis.android.domain.health.AggregatedFinding
+import com.obdvis.android.domain.health.DtcReadResult
 import com.obdvis.android.domain.health.DtcInfo
 import com.obdvis.android.domain.health.FindingSeverity
 import com.obdvis.android.domain.health.OperatingState
@@ -56,10 +58,20 @@ fun PostDriveScreen(
     modifier: Modifier = Modifier,
     sensorSets: LiveSensorSets = LiveSensorSets(),
     onRename: ((Long, String) -> Unit)? = null,
+    saveState: DriveSaveState? = null,
+    onRetrySave: () -> Unit = {},
 ) {
     var viewing by rememberSaveable(drive.id) { mutableStateOf(false) }
     val scroll = rememberScrollState()
-    BackHandler { if (viewing) viewing = false else onDismiss() }
+    var confirmLeave by rememberSaveable(drive.id) { mutableStateOf(false) }
+    fun leave() {
+        when (saveState) {
+            DriveSaveState.SAVING -> Unit
+            DriveSaveState.FAILED -> confirmLeave = true
+            else -> onDismiss()
+        }
+    }
+    BackHandler { if (viewing) viewing = false else leave() }
     if (viewing) {
         OBDvisTheme { DriveRecordingScreen(drive, sensorSets, modifier) { viewing = false } }
         return
@@ -74,7 +86,7 @@ fun PostDriveScreen(
                 .fillMaxSize()
                 .background(Background),
         ) {
-            AppHeader(title, onBack = onDismiss) {
+            AppHeader(title, onBack = ::leave) {
                 TextButton(
                     onClick = { exportCsv("obd_drive_${data.sessionStartMs}.csv") },
                     enabled = drive.hasSamples,
@@ -102,6 +114,18 @@ fun PostDriveScreen(
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(AppSpace.lg),
             ) {
+                when (saveState) {
+                    DriveSaveState.SAVING -> Text("Saving drive…", color = SubText)
+                    DriveSaveState.SAVED -> Text("Saved to drive history", color = Success)
+                    DriveSaveState.FAILED -> {
+                        Text("Drive summary could not be saved. Check free space and retry.", color = Danger)
+                        Button(onClick = onRetrySave) { Text("Retry save") }
+                    }
+                    null -> Unit
+                }
+                if (drive.recordingIncomplete) {
+                    Text("Recording interrupted. Some sensor readings may be missing.", color = Danger)
+                }
                 if (onRename != null) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(drive.name ?: "Name drive", modifier = Modifier.weight(1f), color = OnSurface)
@@ -124,6 +148,15 @@ fun PostDriveScreen(
             }
         }
 
+        if (confirmLeave) {
+            AlertDialog(
+                onDismissRequest = { confirmLeave = false },
+                title = { Text("Leave without saving?") },
+                text = { Text("The full summary may be lost. You can retry saving or export available samples first.") },
+                confirmButton = { TextButton(onClick = onDismiss) { Text("Leave") } },
+                dismissButton = { TextButton(onClick = { confirmLeave = false }) { Text("Stay") } },
+            )
+        }
         if (showDeleteConfirmation && onDelete != null) {
             AlertDialog(
                 onDismissRequest = { showDeleteConfirmation = false },
@@ -180,8 +213,8 @@ private fun SessionOverviewCard(data: PostDriveData, adapter: String?) {
             "Duration" to if (totalMinutes == 0L) "${data.durationMs / 1000}s" else durationText,
             "Average read rate" to (data.averageReadRateHz?.let { "%.1f Hz".format(it) } ?: "—"),
             "Health checks" to data.totalHealthChecks.toString(),
-            "Active DTCs" to data.dtcResult.totalCount.toString(),
-        ), highlight = if (data.dtcResult.isEmpty) null else "Active DTCs", labelsFirst = false, columns = 2)
+            "DTCs" to if (data.dtcResult.complete) data.dtcResult.totalCount.toString() else "—",
+        ), highlight = if (data.dtcResult.isEmpty || !data.dtcResult.complete) null else "DTCs", labelsFirst = false, columns = 2)
     }
 }
 
@@ -413,9 +446,10 @@ private fun DirectionalPeak(label: String, value: Float, color: Color) {
 
 @Composable
 private fun DtcSummaryCard(data: PostDriveData, onSearchDtc: (String) -> Unit) {
-    if (data.dtcResult.isEmpty) return
+    if (data.dtcResult.isEmpty && (data.dtcResult.complete || data.dtcResult == DtcReadResult.UNREAD)) return
 
     SummaryCard("Fault codes") {
+        if (!data.dtcResult.complete) DtcAvailability(data.dtcResult)
         if (data.dtcResult.stored.isNotEmpty()) {
             DtcCodeSection(
                 label = "Stored",

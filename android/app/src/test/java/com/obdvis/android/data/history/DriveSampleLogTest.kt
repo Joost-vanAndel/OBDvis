@@ -14,6 +14,51 @@ class DriveSampleLogTest {
     private val store = DriveHistoryStore(directory)
     private val log = store.sampleLog(1000)
 
+    @Test fun recorderRetriesAfterStorageFailureAndMarksEachResumedSeries() {
+        val recorder = DriveRecorder(store, 1000, listOf("rpm", "speed"))
+        // A pre-existing path prevents creation and must never be overwritten.
+        log.file.writeText("occupied")
+        recorder.append(SensorSample("rpm", 0f, 900f))
+        assertTrue(recorder.paused)
+        assertEquals("occupied", log.file.readText())
+        assertTrue(log.file.delete())
+        recorder.append(SensorSample("rpm", 1f, 901f))
+        assertFalse(log.file.exists())
+        recorder.retry()
+        recorder.append(SensorSample("rpm", 2f, 902f))
+        recorder.append(SensorSample("speed", 3f, 50f))
+        recorder.append(SensorSample("rpm", 4f, 904f))
+        recorder.close()
+        assertTrue(recorder.incomplete)
+        assertFalse(recorder.paused)
+        val points = log.window(0f, 5f, setOf("rpm", "speed"), 100)
+        assertEquals(listOf(true, false), points.getValue("rpm").map { it.startsSegment })
+        assertTrue(points.getValue("speed").single().startsSegment)
+    }
+
+    @Test fun partialWriteIsRemovedBeforeRetry() {
+        log.createWriter(listOf("rpm")).close()
+        val output = object : java.io.FileOutputStream(log.file, true) {
+            var fail = true
+            override fun write(bytes: ByteArray) {
+                if (fail) {
+                    fail = false
+                    super.write(bytes, 0, 3)
+                    throw java.io.IOException("storage full")
+                }
+                super.write(bytes)
+            }
+        }
+        DriveSampleLog.Writer(output, listOf("rpm"), log.file.length()).use { writer ->
+            try {
+                writer.append(SensorSample("rpm", 0f, 1f))
+                fail("expected write failure")
+            } catch (_: java.io.IOException) { }
+            writer.append(SensorSample("rpm", 1f, 900f))
+        }
+        assertEquals(900f, log.window(0f, 2f, setOf("rpm"), 100).getValue("rpm").single().value)
+    }
+
     @After fun cleanUp() { directory.deleteRecursively() }
 
     @Test fun savedMetadataAndStatisticsSurviveRename() {

@@ -88,6 +88,15 @@ class PidPriorityGroupsTest {
     // ── maxAgeMs ──────────────────────────────────────────────────────────────
 
     @Test
+    fun `display limits leave diagnostics and longer sensor limits intact`() {
+        assertEquals(6_000L, PidPriorityGroups.displayMaxAgeMs("rpm"))
+        assertEquals(8_000L, PidPriorityGroups.displayMaxAgeMs("timing"))
+        assertEquals(5_000L, PidPriorityGroups.maxAgeMs("timing"))
+        assertEquals(15_000L, PidPriorityGroups.displayMaxAgeMs("coolant"))
+        assertEquals(30_000L, PidPriorityGroups.displayMaxAgeMs("obd_voltage"))
+    }
+
+    @Test
     fun `maxAgeMs rpm is 2 seconds`() {
         assertEquals(2_000L, PidPriorityGroups.maxAgeMs("rpm"))
     }

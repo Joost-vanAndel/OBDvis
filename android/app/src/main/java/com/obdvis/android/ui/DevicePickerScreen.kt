@@ -126,6 +126,7 @@ internal fun DevicePickerContent(
                         CircularProgressIndicator(Modifier.size(32.dp))
                         Text(if (connectionState is ConnectionState.Initializing) "Initializing ELM327…" else "Connecting…",
                             style = MaterialTheme.typography.titleSmall)
+                        TextButton(onClick = onDismissError) { Text("Cancel connection") }
                     }
                 }
             }

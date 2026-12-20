@@ -63,6 +63,8 @@ class PriorityPollScheduler(private val nowMs: () -> Long = SystemClock::elapsed
         }
     }
 
+    internal fun retryAtMs(pidId: String): Long = attempts[pidId]?.retryAtMs ?: 0L
+
     private companion object {
         val RETRY_DELAYS_MS = longArrayOf(2_000, 5_000, 15_000, 60_000, 300_000)
     }

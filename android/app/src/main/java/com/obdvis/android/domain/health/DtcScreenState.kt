@@ -7,7 +7,7 @@ sealed class DtcScreenState {
     /** DTC read in progress. */
     data object Reading : DtcScreenState()
 
-    /** DTCs loaded. [justCleared] is true immediately after a successful clear. */
+    /** Scan finished. [justCleared] means acknowledged. Check each mode for verification. */
     data class Loaded(
         val result: DtcReadResult,
         val justCleared: Boolean = false,

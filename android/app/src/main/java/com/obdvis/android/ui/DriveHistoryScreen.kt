@@ -268,7 +268,7 @@ private fun DriveHistoryRow(
                     summary.peakSpeedKph?.let {
                         Text("%.0f km/h peak".format(it), color = SubText, fontSize = 12.sp)
                     }
-                    if (!summary.dtcResult.isEmpty) {
+                    if (summary.dtcResult.complete && !summary.dtcResult.isEmpty) {
                         Text("${summary.dtcResult.totalCount} DTC", color = Danger, fontSize = 12.sp)
                     }
                 }

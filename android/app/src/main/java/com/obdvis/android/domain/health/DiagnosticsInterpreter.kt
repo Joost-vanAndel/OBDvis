@@ -153,11 +153,13 @@ object DiagnosticsInterpreter {
         }
 
         if (!hasMinimumData(state)) {
+            val dtcs = dtcFinding(state)
             return DiagnosticSummary(
                 timestamp        = state.timestamp,
                 operatingState   = OperatingState.UNKNOWN,
                 vehicleState     = state,
-                findings         = listOf(insufficientDataFinding()),
+                findings         = listOf(insufficientDataFinding()) + dtcs.findings,
+                eligibleFindingIds = dtcs.eligibleIds + "insufficient_data",
                 dataLimitations  = buildDataLimitations(state, store, recentStates, opStateOf),
                 windowContext    = buildWindowContext(store, recentStates, opStateOf),
             )
@@ -191,7 +193,7 @@ object DiagnosticsInterpreter {
             } else operatingState,
             vehicleState        = state,
             findings            = results.flatMap { it.findings },
-            eligibleFindingIds  = results.flatMapTo(mutableSetOf()) { it.eligibleIds },
+            eligibleFindingIds  = results.flatMapTo(mutableSetOf("insufficient_data")) { it.eligibleIds },
             dataLimitations     = buildDataLimitations(state, store, recentStates, opStateOf),
             windowContext       = buildWindowContext(store, recentStates, opStateOf),
         )
@@ -316,10 +318,10 @@ object DiagnosticsInterpreter {
         val runTimeSec = state.engineRunTimeSec ?: return RuleResult.NONE
         val coolant    = state.coolantTempC     ?: return RuleResult.NONE
         if (runTimeSec < THERMOSTAT_WARMUP_SEC) return RuleResult.NONE
-        if (coolant >= THERMOSTAT_STUCK_OPEN_C) return RuleResult.NONE
+        val eligible = setOf("thermostat_stuck_open")
+        if (coolant >= THERMOSTAT_STUCK_OPEN_C) return RuleResult(emptyList(), eligible)
         // Intermittent engine operation can explain slow warm-up regardless of drivetrain.
         if (recentStates.any { it.rpm == 0f && (it.speedKph ?: 0f) >= IDLE_SPEED_KPH_MAX }) return RuleResult.NONE
-        val eligible   = setOf("thermostat_stuck_open")
         val ambient    = state.ambientTempC
         val coldAmbient = ambient != null && ambient < THERMOSTAT_AMBIENT_COLD_C
         val description = buildString {
@@ -733,6 +735,7 @@ object DiagnosticsInterpreter {
     }
 
     private fun dtcFinding(state: VehicleState): RuleResult {
+        if (!state.storedDtcsValid) return RuleResult.NONE
         val eligible = setOf(DiagnosticFindingIds.DTC_PRESENT)
         if (state.activeDtcs.isEmpty()) return RuleResult(emptyList(), eligible)
         val evidence = state.activeDtcs.associateWith(DtcInfo::genericExplanation)
@@ -752,7 +755,10 @@ object DiagnosticsInterpreter {
     private fun oilTempFinding(state: VehicleState): RuleResult {
         val oil = state.oilTempC ?: return RuleResult.NONE
         val rpm = state.rpm
-        val eligible = setOf("oil_overheating", "oil_cold_high_rpm")
+        val eligible = buildSet {
+            add("oil_overheating")
+            if (rpm != null || oil >= OIL_TEMP_COLD_C) add("oil_cold_high_rpm")
+        }
         val finding = when {
             oil >= OIL_TEMP_HOT_C -> DiagnosticFinding(
                 id          = "oil_overheating",
@@ -829,7 +835,8 @@ object DiagnosticsInterpreter {
         if (!state.engineOn) return RuleResult.NONE
         val raw = state.fuelSystemStatusRaw ?: return RuleResult.NONE
         val status = raw.toInt()
-        val eligible = setOf("fuel_loop_fault", "fuel_loop_cl_fault", "fuel_loop_warm_ol", "fuel_loop_open_load")
+        val eligible = mutableSetOf("fuel_loop_fault", "fuel_loop_cl_fault", "fuel_loop_open_load")
+        if (state.coolantTempC != null || status and 0x01 == 0) eligible += "fuel_loop_warm_ol"
 
         if (state.isOpenLoopFault) return RuleResult(
             listOf(DiagnosticFinding(
@@ -1047,9 +1054,11 @@ object DiagnosticsInterpreter {
             else -> {
                 // Single-reading fallback: only flag the unambiguous dead case
                 val narrowLatest = if (hasUpstreamNarrow) narrowUpstreamLatest else null
+                if (narrowLatest != null || widebandUpstreamLatest != null) {
+                    eligibleIds += "o2_upstream_dead$findingIdSuffix"
+                }
                 when {
                     narrowLatest != null && narrowLatest < O2_SENSOR_DEAD_V -> {
-                        eligibleIds += "o2_upstream_dead$findingIdSuffix"
                         findings += DiagnosticFinding(
                             id          = "o2_upstream_dead$findingIdSuffix",
                             title       = "Upstream O2 sensor may be dead$bankLabel",
@@ -1060,7 +1069,6 @@ object DiagnosticsInterpreter {
                         )
                     }
                     widebandUpstreamLatest != null && widebandUpstreamLatest < AFR_SENSOR_DEAD_LAMBDA -> {
-                        eligibleIds += "o2_upstream_dead$findingIdSuffix"
                         findings += DiagnosticFinding(
                             id          = "o2_upstream_dead$findingIdSuffix",
                             title       = "Upstream AFR sensor may be dead$bankLabel",
@@ -1213,11 +1221,15 @@ object DiagnosticsInterpreter {
         if (!state.engineOn) return RuleResult.NONE
         val rateStats = store.stats("fuel_rate", FUEL_RATE_WINDOW_MS) ?: return RuleResult.NONE
         if (rateStats.count < FUEL_RATE_MIN_SAMPLES) return RuleResult.NONE
-        val eligible = setOf("fuel_rate_idle_high", "fuel_rate_cruise_high")
+        val eligible = when {
+            opState == OperatingState.IDLE && state.warmUpPhase == WarmUpPhase.WARMED_UP -> setOf("fuel_rate_idle_high")
+            opState == OperatingState.CRUISE && (state.coolantTempC ?: 0f) >= COLD_COOLANT_C -> setOf("fuel_rate_cruise_high")
+            else -> return RuleResult.NONE
+        }
         val avg = rateStats.avg
         val windowSec = (FUEL_RATE_WINDOW_MS / 1000).toInt()
         val finding = when {
-            opState == OperatingState.IDLE && state.warmUpPhase == WarmUpPhase.WARMED_UP && avg > FUEL_RATE_IDLE_HIGH -> DiagnosticFinding(
+            opState == OperatingState.IDLE && avg > FUEL_RATE_IDLE_HIGH -> DiagnosticFinding(
                 id          = "fuel_rate_idle_high",
                 title       = "High fuel consumption at idle",
                 description = "Above the typical 1–2 L/h at idle. May indicate a leaking injector, rich fuel trim, or elevated idle RPM.",
@@ -1228,7 +1240,7 @@ object DiagnosticsInterpreter {
                     "Samples"       to "${rateStats.count} over ${windowSec}s",
                 ),
             )
-            opState == OperatingState.CRUISE && (state.coolantTempC ?: 0f) >= COLD_COOLANT_C && avg > FUEL_RATE_CRUISE_HIGH -> DiagnosticFinding(
+            opState == OperatingState.CRUISE && avg > FUEL_RATE_CRUISE_HIGH -> DiagnosticFinding(
                 id          = "fuel_rate_cruise_high",
                 title       = "High fuel consumption at cruise",
                 description = "Unusually high for steady-state driving — investigate alongside fuel trims.",

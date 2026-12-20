@@ -51,6 +51,8 @@ fun OverviewScreen(
     demo: Boolean = false,
     ecuResponseMs: Long? = null,
     rates: Map<String, Float> = emptyMap(),
+    onDiagnostics: (() -> Unit)? = null,
+    recordingLabel: String? = null,
 ) {
     val speed = latestValues["speed"]
     val rpm = latestValues["rpm"]
@@ -68,7 +70,7 @@ fun OverviewScreen(
                 .verticalScroll(rememberScrollState()).padding(AppSpace.md),
             verticalArrangement = Arrangement.spacedBy(AppSpace.sm),
         ) {
-            ConnectionPanel(adapterName, demo, rates, ecuResponseMs, battery, summary)
+            ConnectionPanel(adapterName, demo, rates, ecuResponseMs, battery, summary, onDiagnostics, recordingLabel)
 
             InstrumentPair(largeText,
                 first = { SpeedGauge("ENGINE SPEED", rpm, "rpm", 8000, EngineSignal, it) },
@@ -83,13 +85,15 @@ fun OverviewScreen(
 
             GForceCard(gForce, peakGForce, onResetPeaks)
 
-            if (throttle != null || speedEntries.size >= 3) {
-                InstrumentPanel {
-                    SectionHeading("Motion & response")
-                    if (throttle != null) ThrottleBar(throttle)
+            InstrumentPanel {
+                SectionHeading("Motion & response")
+                ThrottleBar(throttle)
+                Text("Recent speed", style = MaterialTheme.typography.labelSmall, color = SubText)
+                Box(Modifier.fillMaxWidth().height(48.dp), contentAlignment = Alignment.Center) {
                     if (speedEntries.size >= 3) {
-                        Text("Recent speed", style = MaterialTheme.typography.labelSmall, color = SubText)
-                        SpeedSparkline(speedEntries.takeLast(60), Modifier.fillMaxWidth().height(48.dp))
+                        SpeedSparkline(speedEntries.takeLast(60), Modifier.fillMaxSize())
+                    } else {
+                        Text("Awaiting speed data", style = MaterialTheme.typography.bodySmall, color = SubText)
                     }
                 }
             }
@@ -99,7 +103,8 @@ fun OverviewScreen(
 
 @Composable
 private fun ConnectionPanel(adapterName: String?, demo: Boolean, rates: Map<String, Float>,
-    ecuResponseMs: Long?, battery: Float?, summary: DiagnosticSummary?) {
+    ecuResponseMs: Long?, battery: Float?, summary: DiagnosticSummary?,
+    onDiagnostics: (() -> Unit)?, recordingLabel: String?) {
     val receiving = rates.any { (id, rate) -> id != "obd_voltage" && rate > 0f }
     val status = when {
         demo -> "Demo"
@@ -119,12 +124,15 @@ private fun ConnectionPanel(adapterName: String?, demo: Boolean, rates: Map<Stri
             }
         }
         BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val stacked = maxWidth < 240.dp * LocalDensity.current.fontScale
+            val stacked = maxWidth < 290.dp * LocalDensity.current.fontScale
             val adapter = @Composable {
                 Column {
                     Text(if (demo) "Simulated adapter" else adapterName ?: "OBD adapter",
                         style = MaterialTheme.typography.titleMedium)
                     if (!demo && adapterName != null) Text("Bluetooth · ELM327", style = MaterialTheme.typography.bodySmall, color = SubText)
+                    // Reserve the same line while the vehicle switches between drive modes.
+                    Text(if (summary?.vehicleState?.electricDrive == true) "Electric drive" else "",
+                        style = MaterialTheme.typography.labelMedium, color = ElectricSignal, maxLines = 1)
                 }
             }
             if (stacked) {
@@ -140,11 +148,29 @@ private fun ConnectionPanel(adapterName: String?, demo: Boolean, rates: Map<Stri
             }
         }
         HorizontalDivider(color = Border)
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(AppSpace.xs)) {
-            LinkReading("READ RATE", "%.1f Hz".format(rates.values.sum()), Modifier.weight(1f), Alignment.Start)
-            if (!demo) LinkReading("LAST RESPONSE", ecuResponseMs?.let { "$it ms" } ?: "—",
-                Modifier.weight(1f), Alignment.CenterHorizontally)
-            LinkReading("BATTERY", battery?.let { "%.1f V".format(it) } ?: "—", Modifier.weight(1f), Alignment.End)
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val rate = "%.1f Hz".format(rates.values.sum())
+            val latency = ecuResponseMs?.let { "$it ms" } ?: "—"
+            val voltage = battery?.let { "%.1f V".format(it) } ?: "—"
+            if (maxWidth < (if (demo) 190.dp else 310.dp) * LocalDensity.current.fontScale) {
+                Column {
+                    CompactReading("READ RATE", rate)
+                    if (!demo) CompactReading("LAST RESPONSE", latency)
+                    CompactReading("BATTERY", voltage)
+                }
+            } else {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(AppSpace.xs)) {
+                    LinkReading("READ RATE", rate, Modifier.weight(1f), Alignment.Start)
+                    if (!demo) LinkReading("LAST RESPONSE", latency, Modifier.weight(1f), Alignment.CenterHorizontally)
+                    LinkReading("BATTERY", voltage, Modifier.weight(1f), Alignment.End)
+                }
+            }
+        }
+        if (onDiagnostics != null) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(recordingLabel.orEmpty(), Modifier.weight(1f), style = MaterialTheme.typography.labelSmall, color = SubText)
+                TextButton(onClick = onDiagnostics) { Text("Connection diagnostics") }
+            }
         }
     }
 }
@@ -153,7 +179,7 @@ private fun ConnectionPanel(adapterName: String?, demo: Boolean, rates: Map<Stri
 private fun LinkReading(label: String, value: String, modifier: Modifier, alignment: Alignment.Horizontal) {
     Column(modifier, horizontalAlignment = alignment) {
         Text(label, style = AppType.instrumentLabel, color = SubText)
-        Text(value, style = MaterialTheme.typography.titleMedium.merge(AppType.numeric))
+        Text(value, style = MaterialTheme.typography.titleMedium.merge(AppType.numeric), maxLines = 1)
     }
 }
 
@@ -180,8 +206,8 @@ private fun GForceCard(gForce: Pair<Float, Float>, peaks: PeakGForce, onResetPea
         ) {
             GForceIndicator(gForce.first, feltLongitudinalG, onResetPeaks, Modifier.size(80.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(AppSpace.xxs)) {
-                MotionReading("LATERAL", gForce.first)
-                MotionReading("LONGITUDINAL", feltLongitudinalG)
+                CompactReading("LATERAL", "%+.2f g".format(gForce.first))
+                CompactReading("LONGITUDINAL", "%+.2f g".format(feltLongitudinalG))
             }
         }
         if (expanded) {
@@ -262,13 +288,19 @@ private fun SpeedGauge(
                 Text("0", style = MaterialTheme.typography.labelSmall, color = SubText)
                 Text(max.toString(), style = MaterialTheme.typography.labelSmall, color = SubText)
             }
-            Text(value?.let { "%.0f".format(it) } ?: "—", style = AppType.instrumentReading, color = OnSurface)
+            InstrumentValue(value)
             Text(unit, style = MaterialTheme.typography.labelSmall, color = accent)
-            if (value == null) {
-                Text("Awaiting data", style = MaterialTheme.typography.labelSmall, color = SubText)
-            }
         }
     }
+}
+
+@Composable
+private fun InstrumentValue(value: Float?) {
+    val reading = value?.let { "%.0f".format(it) }
+    Text(reading ?: "—", style = AppType.instrumentReading, maxLines = 1,
+        color = if (reading == null) SubText else OnSurface,
+        modifier = if (reading == null) Modifier.clearAndSetSemantics { contentDescription = "Awaiting data" }
+            else Modifier)
 }
 
 @Composable
@@ -278,7 +310,7 @@ private fun InstrumentCard(
 ) {
     InstrumentPanel(modifier.semantics(mergeDescendants = true) {}) {
         Text(label, style = AppType.instrumentLabel, color = SubText)
-        Text(value?.let { "%.0f".format(it) } ?: "—", style = AppType.instrumentReading, color = OnSurface)
+        InstrumentValue(value)
         Text(unit, style = MaterialTheme.typography.labelSmall, color = accent)
         // Scale is visual context, not a vehicle-specific safe range or redline.
         Canvas(Modifier.fillMaxWidth().height(5.dp)) {
@@ -290,27 +322,32 @@ private fun InstrumentCard(
                     Offset(size.width * fraction, size.height / 2), size.height, StrokeCap.Round)
             }
         }
-        Text(if (value == null) "Awaiting data" else detail,
-            style = MaterialTheme.typography.labelSmall, color = SubText)
+        Text(detail, style = MaterialTheme.typography.labelSmall, color = SubText)
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun MotionReading(label: String, value: Float) {
-    // FlowRow also lets the measurement wrap at large accessibility font sizes.
-    FlowRow(Modifier.fillMaxWidth().background(Background, MaterialTheme.shapes.small).padding(AppSpace.xs),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalArrangement = Arrangement.spacedBy(AppSpace.xxs)) {
-        Text(label, style = AppType.instrumentLabel, color = SubText, modifier = Modifier.padding(end = AppSpace.xs))
-        Text("%+.2f g".format(value), style = AppType.numeric, color = Primary)
+private fun CompactReading(label: String, value: String) {
+    // Choose the layout from available space, independent of the current number of digits.
+    BoxWithConstraints(Modifier.fillMaxWidth().background(Background, MaterialTheme.shapes.small).padding(AppSpace.xs)) {
+        if (maxWidth < 180.dp * LocalDensity.current.fontScale) {
+            Column {
+                Text(label, style = AppType.instrumentLabel, color = SubText)
+                Text(value, style = AppType.numeric, color = Primary, maxLines = 1)
+            }
+        } else {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(label, style = AppType.instrumentLabel, color = SubText)
+                Text(value, style = AppType.numeric, color = Primary, maxLines = 1)
+            }
+        }
     }
 }
 
 // ── Throttle bar ───────────────────────────────────────────────────────────────
 
 @Composable
-private fun ThrottleBar(throttle: Float, modifier: Modifier = Modifier) {
+private fun ThrottleBar(throttle: Float?, modifier: Modifier = Modifier) {
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
@@ -319,7 +356,7 @@ private fun ThrottleBar(throttle: Float, modifier: Modifier = Modifier) {
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text("Throttle", style = MaterialTheme.typography.labelSmall, color = DimText)
-            Text("%.0f%%".format(throttle), style = MaterialTheme.typography.labelSmall, color = SubText)
+            Text(throttle?.let { "%.0f%%".format(it) } ?: "—", style = MaterialTheme.typography.labelSmall, color = SubText)
         }
         Spacer(Modifier.height(4.dp))
         Box(
@@ -328,7 +365,7 @@ private fun ThrottleBar(throttle: Float, modifier: Modifier = Modifier) {
                 .height(4.dp)
                 .background(Border, RoundedCornerShape(2.dp)),
         ) {
-            Box(
+            if (throttle != null) Box(
                 modifier = Modifier
                     .fillMaxWidth((throttle / 100f).coerceIn(0f, 1f))
                     .fillMaxHeight()
@@ -398,17 +435,14 @@ private fun DrivingStateChip(
 ) {
     val state = summary?.operatingState ?: OperatingState.UNKNOWN
     Column(modifier, horizontalAlignment = alignment, verticalArrangement = Arrangement.spacedBy(AppSpace.xxs)) {
-        summary?.vehicleState?.warmUpPhase?.let { phase ->
-            when (phase) {
-                WarmUpPhase.COLD_START -> StateChip(phase.label, EngineSignal)
-                WarmUpPhase.WARMED_UP -> StateChip(phase.label, Success)
-                WarmUpPhase.NOT_STARTED, WarmUpPhase.UNKNOWN -> Text(phase.label, style = MaterialTheme.typography.labelSmall, color = SubText)
-            }
+        val phase = summary?.vehicleState?.warmUpPhase ?: WarmUpPhase.UNKNOWN
+        val phaseColor = when (phase) {
+            WarmUpPhase.COLD_START -> EngineSignal
+            WarmUpPhase.WARMED_UP -> Success
+            WarmUpPhase.NOT_STARTED, WarmUpPhase.UNKNOWN -> SubText
         }
+        StateChip(phase.label, phaseColor)
         StateChip(state.label, state.displayColor, Modifier.semantics { contentDescription = "Driving state: ${state.label}" })
-        if (summary?.vehicleState?.electricDrive == true) {
-            Text("Electric drive", style = MaterialTheme.typography.labelMedium, color = ElectricSignal)
-        }
     }
 }
 
@@ -417,9 +451,9 @@ private fun StateChip(label: String, textColor: Color, modifier: Modifier = Modi
     Box(
         modifier = modifier
             .background(textColor.copy(alpha = 0.15f), RoundedCornerShape(16.dp))
-            .padding(horizontal = 12.dp, vertical = 6.dp),
+            .padding(horizontal = 8.dp, vertical = 6.dp),
     ) {
-        Text(label, style = MaterialTheme.typography.labelMedium, color = textColor)
+        Text(label, style = MaterialTheme.typography.labelMedium, color = textColor, maxLines = 1)
     }
 }
 
