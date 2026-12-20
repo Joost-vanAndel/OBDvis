@@ -37,7 +37,10 @@ Captured in demo mode with simulated sensor readings and fault codes. Select a s
 - Persistent finding history and a post-drive summary with occurrences, operating-state
   breakdown, and peak values.
 - Overview with prominent speed, an RPM arc, coolant and voltage readings, vehicle state, and G-force.
-- Live readings expire on the phone and Android Auto when a sensor stops reporting.
+- The phone and Android Auto keep live readings visible for at least six seconds
+  between updates, or eight seconds for ignition timing. Slower sensors retain
+  their longer limits. Deselecting a sensor removes its reading immediately.
+  Health and drive-end detection use separate freshness limits.
   Health marks an issue **Unconfirmed** if it can no longer evaluate the rule.
   The issue clears only after a check with enough data rules it out.
 - Live OBD-II gauges and charts with selectable PIDs and normalization. Pan or pinch

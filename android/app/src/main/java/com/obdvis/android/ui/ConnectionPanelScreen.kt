@@ -74,7 +74,7 @@ private fun Metric(label: String, value: String) {
 @Composable
 private fun SensorLinkRow(sensor: SensorLink, demo: Boolean) {
     val age = sensor.ageMs
-    val stale = age != null && age > PidPriorityGroups.maxAgeMs(sensor.pid.id)
+    val stale = age != null && age > PidPriorityGroups.displayMaxAgeMs(sensor.pid.id)
     val status = when {
         sensor.supported == false -> if (demo) "Not simulated" else "Not advertised"
         sensor.retryMs > 0 -> "Retry in ${(sensor.retryMs + 999) / 1000} s"

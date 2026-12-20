@@ -47,7 +47,7 @@ class SampleStore {
     fun retainFresh(displayed: Map<String, Float>, nowMs: Long): Map<String, Float> = synchronized(lock) {
         displayed.filterKeys { id ->
             val timestamp = samples[id]?.lastOrNull()?.timestampMs ?: return@filterKeys false
-            nowMs - timestamp in 0..PidPriorityGroups.maxAgeMs(id)
+            nowMs - timestamp in 0..PidPriorityGroups.displayMaxAgeMs(id)
         }
     }
 

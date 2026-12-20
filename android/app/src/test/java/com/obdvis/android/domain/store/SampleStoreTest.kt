@@ -16,10 +16,20 @@ class SampleStoreTest {
         for ((id, value) in displayed + ("rpm" to 1200f)) {
             store.add(sample(id, value).copy(timestampMs = 10_000))
         }
-        assertEquals(displayed, store.retainFresh(displayed, 12_000))
-        assertEquals(mapOf("coolant" to 90f), store.retainFresh(displayed, 12_001))
+        assertEquals(displayed, store.retainFresh(displayed, 16_000))
+        assertEquals(mapOf("coolant" to 90f), store.retainFresh(displayed, 16_001))
         assertTrue(store.retainFresh(displayed, 25_001).isEmpty())
         assertEquals(60f, store.latest("speed")?.value)
+    }
+
+    @Test
+    fun `slow polling gaps keep gauges visible until their display limits`() {
+        val store = SampleStore()
+        val gaps = mapOf("rpm" to 5477L, "speed" to 4327L, "throttle" to 4360L, "timing" to 7444L)
+        val displayed = gaps.mapValues { 1f }
+        for ((id, gap) in gaps) store.add(sample(id, 1f).copy(timestampMs = 10_000 - gap))
+        assertEquals(displayed, store.retainFresh(displayed, 10_000))
+        assertTrue(store.retainFresh(displayed, 12_000).isEmpty())
     }
 
     private fun sample(pidId: String, value: Float, ageMs: Long = 0L) = SensorSample(
