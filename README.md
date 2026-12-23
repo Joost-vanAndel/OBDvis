@@ -199,8 +199,8 @@ cd android
 ```
 
 The unit tests cover OBD response parsing, DTC parsing, PID priority scheduling,
-rolling sample storage, vehicle state creation, diagnostics interpretation, and
-post-drive aggregation.
+rolling sample storage, vehicle state creation, diagnostics interpretation,
+session recovery, DTC clearing, chart snapshots, and post-drive persistence.
 
 ## Contributing
 
@@ -210,12 +210,26 @@ or pull request. Security concerns should be reported privately; see
 
 ## Project Layout
 
-- `android/app/src/main/java/com/obdvis/android/data/` - Bluetooth and ELM327 command I/O.
+- `android/app/src/main/java/com/obdvis/android/data/` - Bluetooth and ELM327 command I/O,
+  response parsing, drive recordings, and history storage.
 - `android/app/src/main/java/com/obdvis/android/domain/` - sessions, PID definitions, polling,
-  sample storage, DTC parsing, and diagnostics.
-- `android/app/src/main/java/com/obdvis/android/ui/` - Compose screens and chart components.
+  sample storage, and diagnostics. In `health/`, `DiagnosticsInterpreter` runs the
+  rules in a fixed order. Each vehicle system's thresholds and checks live together
+  in its `*Rules.kt` file.
+- `android/app/src/main/java/com/obdvis/android/ui/` - Compose screens, chart components,
+  and the single `MainViewModel` that exposes state and actions to the UI.
 - `android/app/src/main/java/com/obdvis/android/auto/` - Android Auto read-only templates.
 - `android/app/src/test/` - JVM unit tests.
+
+### Drive lifecycle
+
+`SessionController` waits for history recovery before polling a Bluetooth or demo
+session. `MainViewModel` forwards accepted readings to `DriveRecordingController`,
+`SampleStore`, and `ChartBuffer`. `HealthMonitor` evaluates the sample store and
+uses the same `DtcController` as the DTC screen. When a session ends, monitoring
+stops and the recorder captures the summary before the ViewModel resets the
+per-drive state. Final writes use the application scope so they can finish after
+the activity closes.
 
 ## Safety Note
 
