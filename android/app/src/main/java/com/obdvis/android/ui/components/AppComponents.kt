@@ -34,6 +34,19 @@ import com.obdvis.android.ui.theme.*
 import androidx.compose.ui.unit.dp
 
 @Composable
+internal fun ErrorBanner(title: String, message: String, onDismiss: (() -> Unit)? = null) {
+    Surface(color = DangerContainer, shape = MaterialTheme.shapes.medium) {
+        Column(Modifier.fillMaxWidth().padding(AppSpace.md)) {
+            Text(title, style = MaterialTheme.typography.titleSmall, color = Danger)
+            Text(message, style = MaterialTheme.typography.bodyMedium, color = OnSurface)
+            if (onDismiss != null) {
+                TextButton(onClick = onDismiss) { Text("Dismiss") }
+            }
+        }
+    }
+}
+
+@Composable
 fun SessionHeader(deviceName: String, driveEndDetected: Boolean, onAbout: () -> Unit,
     onSettings: () -> Unit, onEndDrive: () -> Unit, onExportCsv: () -> Unit, canExportCsv: Boolean,
     extraAction: @Composable RowScope.() -> Unit = {},

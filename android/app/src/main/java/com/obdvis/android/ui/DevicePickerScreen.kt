@@ -21,6 +21,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.obdvis.android.domain.model.ConnectionState
 import com.obdvis.android.ui.components.AppHeader
+import com.obdvis.android.ui.components.ErrorBanner
 import com.obdvis.android.ui.components.SectionHeading
 import com.obdvis.android.ui.theme.*
 import com.obdvis.android.domain.model.BluetoothDeviceInfo
@@ -90,14 +91,7 @@ internal fun DevicePickerContent(
                 }
                 if (connectionState is ConnectionState.Error) {
                     item {
-                        Surface(color = DangerContainer, shape = MaterialTheme.shapes.medium) {
-                            Column(Modifier.fillMaxWidth().padding(AppSpace.md)) {
-                                Text("Connection failed", style = MaterialTheme.typography.titleSmall, color = Danger)
-                                Text((connectionState as ConnectionState.Error).message, color = OnSurface,
-                                    style = MaterialTheme.typography.bodyMedium)
-                                TextButton(onClick = onDismissError) { Text("Dismiss") }
-                            }
-                        }
+                        ErrorBanner("Connection failed", connectionState.message, onDismissError)
                     }
                 }
                 item {
