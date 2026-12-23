@@ -147,6 +147,7 @@ class MainActivity : ComponentActivity() {
                     PostDriveScreen(
                         sensorSets = viewModel.liveSensorSets.collectAsState().value,
                         drive = drive ?: postDrive!!,
+                        sessionError = (connectionState as? ConnectionState.Error)?.message,
                         saveState = viewModel.saveState.collectAsState().value,
                         onRetrySave = viewModel::retryDriveSave,
                         onRename = drive?.let { viewModel::renameSavedDrive },

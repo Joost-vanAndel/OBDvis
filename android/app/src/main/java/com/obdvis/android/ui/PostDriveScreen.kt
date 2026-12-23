@@ -1,6 +1,7 @@
 package com.obdvis.android.ui
 
 import com.obdvis.android.ui.components.AppHeader
+import com.obdvis.android.ui.components.ErrorBanner
 import com.obdvis.android.ui.dtc.ClearHistory
 import com.obdvis.android.ui.dtc.DtcAvailability
 import androidx.compose.ui.geometry.Offset
@@ -60,6 +61,7 @@ fun PostDriveScreen(
     onRename: ((Long, String) -> Unit)? = null,
     saveState: DriveSaveState? = null,
     onRetrySave: () -> Unit = {},
+    sessionError: String? = null,
 ) {
     var viewing by rememberSaveable(drive.id) { mutableStateOf(false) }
     val scroll = rememberScrollState()
@@ -114,6 +116,9 @@ fun PostDriveScreen(
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(AppSpace.lg),
             ) {
+                if (sessionError != null) {
+                    ErrorBanner("Drive ended unexpectedly", sessionError)
+                }
                 when (saveState) {
                     DriveSaveState.SAVING -> Text("Saving drive…", color = SubText)
                     DriveSaveState.SAVED -> Text("Saved to drive history", color = Success)
